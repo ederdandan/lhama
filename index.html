@@ -1,0 +1,3459 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<!-- gc-bridge:start -->
+<script>
+/* Game Center SSO bridge v1 — fonte: game-center/bridge/ (não editar no jogo; rode bridge/inject.mjs) */
+(function (adapt) {
+  try {
+    var HUB_KEY = 'gc_player_profile';
+    var MARK = 'gc_profile=';
+    var ls = window.localStorage;
+
+    // Valida e normaliza o perfil do hub. Qualquer campo inválido é descartado.
+    function valid(p) {
+      if (!p || typeof p !== 'object' || p.v !== 1) return null;
+      var n = String(p.n == null ? '' : p.n).replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 12);
+      if (n.length < 2) return null;
+      var out = { v: 1, id: String(p.id || '').slice(0, 64), n: n, ts: Number(p.ts) || 0 };
+      if (typeof p.e === 'string' && p.e.length > 0 && p.e.length <= 16 && !/[<>"'&]/.test(p.e)) out.e = p.e;
+      if (typeof p.c === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.c)) out.c = p.c;
+      if (typeof p.p === 'string' && p.p.length <= 12000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(p.p)) out.p = p.p;
+      return out;
+    }
+
+    function decode(s) {
+      s = s.replace(/-/g, '+').replace(/_/g, '/');
+      while (s.length % 4) s += '=';
+      var bin = atob(s);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return JSON.parse(new TextDecoder().decode(bytes));
+    }
+
+    function read(k) {
+      try { return JSON.parse(ls.getItem(k)); } catch (e) { return null; }
+    }
+
+    function write(k, v) {
+      try { ls.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; }
+    }
+
+    // 1. Hash vindo do hub: lê, valida e remove SÓ o trecho gc_profile=
+    //    (preserva ?room=, #sala= e qualquer outro fragmento; replaceState não dispara hashchange).
+    var fromHub = null;
+    var hash = location.hash;
+    if (hash.indexOf(MARK) >= 0) {
+      var keep = [];
+      hash.slice(1).split('&').forEach(function (part) {
+        if (part.indexOf(MARK) === 0) {
+          try { fromHub = valid(decode(part.slice(MARK.length))); } catch (e) { fromHub = null; }
+        } else if (part) {
+          keep.push(part);
+        }
+      });
+      try {
+        history.replaceState(history.state, '', location.pathname + location.search + (keep.length ? '#' + keep.join('&') : ''));
+      } catch (e) {}
+      if (fromHub) write(HUB_KEY, fromHub);
+    }
+
+    // 2. Perfil do hub: o recém-chegado ou o salvo (mesma origem ederdandan.github.io).
+    var gc = fromHub || valid(read(HUB_KEY));
+    if (!gc) return; // nunca usou o hub: jogo segue 100% como antes
+    window.GC_PLAYER = gc;
+
+    // 3. Adaptador do jogo. Regra: veio do hub → atualiza nome/avatar (merge);
+    //    acesso direto → só semeia se o jogo ainda não tem perfil. Nunca apaga stats/ids.
+    if (adapt) adapt(gc, !!fromHub, read, write);
+  } catch (e) { /* falha silenciosa: o jogo segue normal */ }
+})(function (gc, fromHub, read, write) {
+  // LHAMA: localStorage 'lhama_oficial_profile_v3' = userProfile {name, avatarType, avatarValue, ...}
+  // avatarType 'img' aceita foto JPEG do hub; senão emoji vira SVG com a letra; senão mantém o avatar atual.
+  var K = 'lhama_oficial_profile_v3';
+  var cur = read(K);
+  if (!cur || typeof cur !== 'object') cur = null;
+  if (cur && cur.name && !fromHub) return; // acesso direto com perfil: não sobrescreve
+  var next = Object.assign({ coins: 150, theme: 'classico-oficial', easyRead: false, visualAid: true,
+    equippedBack: 'back-style-oficial', equippedSkin: 'skin-chullo', equippedTitle: 'Novato da Lhama',
+    unlockedItems: ['back-style-oficial', 'skin-chullo', 'Novato da Lhama'],
+    stats: { played: 0, wins: 0, streak: 0, bestStreak: 0, knockouts: 0, zeroPointWins: 0 },
+    claimedAchievements: [] }, cur || {});
+  next.name = gc.n.slice(0, 16);
+  if (gc.p) { next.avatarType = 'img'; next.avatarValue = gc.p; }
+  else if (gc.e) {
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#e6007e"/><text x="50" y="72" font-size="52" text-anchor="middle">' + gc.e.replace(/[<>&"]/g, '') + '</text></svg>';
+    next.avatarType = 'svg'; next.avatarValue = svg;
+  }
+  write(K, next);
+});
+</script>
+<!-- gc-bridge:end -->
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#e6007e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>LHAMA — Cartas Melhoradas v2 (PWA & P2P)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="room-net.js"></script><!-- motor-salas-p2p v0.1.2 (local, sem CDN) -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-primary: #e6007e;
+      --bg-secondary: #b80063;
+      --bg-panel: rgba(58, 4, 34, 0.86);
+      --accent-1: #ffcc00;
+      --accent-2: #009fe3;
+      --accent-3: #3aaa35;
+      --text-main: #ffffff;
+      --text-muted: #ffd6ec;
+      --border-glow: rgba(255, 255, 255, 0.34);
+    }
+
+    /* TEMA 1: CLÁSSICO OFICIAL */
+    [data-theme="classico-oficial"] {
+      --bg-primary: #e6007e;
+      --bg-secondary: #b50062;
+      --bg-panel: rgba(52, 4, 31, 0.88);
+      --accent-1: #ffcc00;
+      --accent-2: #009fe3;
+      --accent-3: #3aaa35;
+      --text-main: #ffffff;
+      --text-muted: #ffd6ec;
+      --border-glow: rgba(255, 255, 255, 0.36);
+    }
+
+    /* TEMA 2: NOITE ANDINA */
+    [data-theme="noite-andina"] {
+      --bg-primary: #1a103c;
+      --bg-secondary: #110929;
+      --bg-panel: rgba(31, 18, 71, 0.90);
+      --accent-1: #ffcc00;
+      --accent-2: #00d2ff;
+      --accent-3: #ff2a85;
+      --text-main: #ffffff;
+      --text-muted: #cbbbe8;
+      --border-glow: rgba(0, 210, 255, 0.38);
+    }
+
+    /* TEMA 3: PONCHO SOL */
+    [data-theme="poncho-sol"] {
+      --bg-primary: #c2410c;
+      --bg-secondary: #7c2d12;
+      --bg-panel: rgba(48, 17, 7, 0.88);
+      --accent-1: #fde047;
+      --accent-2: #38bdf8;
+      --accent-3: #4ade80;
+      --text-main: #fffbeb;
+      --text-muted: #fed7aa;
+      --border-glow: rgba(253, 224, 71, 0.40);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    body {
+      margin: 0;
+      font-family: 'Nunito', sans-serif;
+      background: radial-gradient(circle at 50% 25%, var(--bg-primary) 0%, var(--bg-secondary) 100%);
+      color: var(--text-main);
+      overflow-x: hidden;
+      min-height: 100dvh;
+      transition: background 0.35s ease;
+    }
+
+    /* Modo Leitura Fácil / Acessível (Idosos e Crianças) */
+    body.easy-read-mode {
+      font-size: 108%;
+    }
+    body.easy-read-mode .panel-board {
+      background: rgba(15, 10, 25, 0.95) !important;
+      border-width: 3px !important;
+    }
+
+    h1, h2, h3, .font-display {
+      font-family: 'Fredoka', sans-serif;
+    }
+
+    .fiesta-weave {
+      background-image:
+        repeating-linear-gradient(
+          -45deg,
+          rgba(255, 255, 255, 0.06) 0px,
+          rgba(255, 255, 255, 0.06) 10px,
+          transparent 10px,
+          transparent 22px
+        ),
+        radial-gradient(circle at 50% 20%, var(--bg-primary) 0%, var(--bg-secondary) 100%);
+    }
+
+    .lhama-logo-badge {
+      display: inline-block;
+      background: #e6007e;
+      border: 4px solid #ffffff;
+      border-radius: 22px;
+      padding: 6px 22px;
+      transform: rotate(-3deg);
+      box-shadow: 0 8px 0 rgba(0, 0, 0, 0.28), 0 12px 24px rgba(0, 0, 0, 0.35);
+    }
+    .lhama-logo-text {
+      font-family: 'Fredoka', sans-serif;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: #ffffff;
+      text-shadow:
+        -2px -2px 0 #1e1b4b,
+         2px -2px 0 #1e1b4b,
+        -2px  2px 0 #1e1b4b,
+         2px  2px 0 #1e1b4b,
+         0px  4px 0 #1e1b4b;
+    }
+
+    /* Carta Oficial LHAMA */
+    .official-card {
+      position: relative;
+      border-radius: 18px;
+      background: linear-gradient(180deg,#ffffff,#ffe9f5);
+      padding: 5px;
+      border: 1px solid rgba(255,255,255,.9);
+      box-shadow: 0 6px 14px rgba(0, 0, 0, 0.34);
+      transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease, filter 0.2s ease;
+      cursor: pointer;
+    }
+
+    .official-card-inner {
+      width: 100%;
+      height: 100%;
+      border-radius: 13px;
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 5px 6px;
+      border: 2px solid rgba(255,255,255,.65);
+      box-shadow: inset 0 0 0 1px rgba(0,0,0,.08), inset 0 -14px 22px rgba(0,0,0,.18);
+    }
+    .official-card-inner::before {
+      content: "";
+      position: absolute; inset: 0;
+      background-image: radial-gradient(rgba(255,255,255,.22) 1.2px, transparent 1.3px);
+      background-size: 11px 11px;
+      pointer-events: none;
+    }
+    .card-center-num {
+      position: absolute; left: 50%; top: 46%;
+      transform: translate(-50%,-50%);
+      font-family: 'Fredoka', sans-serif; font-weight: 700;
+      font-size: 44px; line-height: 1; color: rgba(255,255,255,.20);
+      pointer-events: none;
+    }
+    .card-penalty {
+      position: absolute; left: 50%; bottom: 5px; transform: translateX(-50%);
+      background: rgba(0,0,0,.55); color: #fff;
+      font-size: 9px; font-weight: 900; letter-spacing: .02em;
+      padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(255,255,255,.7);
+      white-space: nowrap; z-index: 2;
+    }
+
+    .card-num-outline {
+      font-family: 'Fredoka', sans-serif;
+      font-weight: 700;
+      color: #ffffff;
+      text-shadow:
+        -1.5px -1.5px 0 #18181b,
+         1.5px -1.5px 0 #18181b,
+        -1.5px  1.5px 0 #18181b,
+         1.5px  1.5px 0 #18181b,
+         0px    2.5px 0 #18181b;
+      line-height: 1;
+    }
+
+    @keyframes pulsePlayable {
+      0%, 100% { box-shadow: 0 0 0 3px #ffcc00, 0 10px 20px rgba(0,0,0,0.45); }
+      50% { box-shadow: 0 0 0 5px #4ade80, 0 12px 26px rgba(74,222,128,0.55); }
+    }
+
+    .official-card.playable-glow {
+      animation: pulsePlayable 1.8s infinite ease-in-out;
+      transform: translateY(-7px);
+    }
+
+    .official-card.playable-glow:hover, .official-card.playable-glow:active {
+      transform: translateY(-18px) scale(1.07) !important;
+      z-index: 30;
+    }
+
+    .official-card.pure-hover:hover, .official-card.pure-hover:active {
+      transform: translateY(-14px) scale(1.05);
+      z-index: 30;
+    }
+
+    .official-card.hint-highlight {
+      box-shadow: 0 0 0 5px #4ade80, 0 0 28px #4ade80 !important;
+      transform: translateY(-22px) scale(1.1) !important;
+      z-index: 40;
+    }
+
+    .official-card.disabled-card {
+      filter: brightness(0.72) saturate(0.75);
+      cursor: not-allowed;
+    }
+
+    /* Versos de Cartas Customizáveis */
+    .official-card-back {
+      border-radius: 16px;
+      background: #ffffff;
+      padding: 5px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38);
+      transition: transform 0.15s ease;
+    }
+    .official-card-back-inner {
+      width: 100%;
+      height: 100%;
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .back-style-oficial {
+      background: repeating-linear-gradient(45deg, #e6007e 0px, #e6007e 8px, #c9006e 8px, #c9006e 16px);
+      border: 2px solid #ffcc00;
+    }
+    .back-style-cordel {
+      background: repeating-linear-gradient(0deg, #f59e0b 0px, #f59e0b 10px, #18181b 10px, #18181b 13px);
+      border: 2px solid #ffffff;
+    }
+    .back-style-pixel {
+      background-color: #1e1b4b;
+      background-image: radial-gradient(#38bdf8 20%, transparent 20%), radial-gradient(#f43f5e 20%, transparent 20%);
+      background-position: 0 0, 8px 8px;
+      background-size: 16px 16px;
+      border: 2px solid #4ade80;
+    }
+    .back-style-inca {
+      background: linear-gradient(135deg, #b45309 0%, #fbbf24 50%, #92400e 100%);
+      border: 2px solid #fef08a;
+    }
+    .back-style-cyber {
+      background: linear-gradient(135deg, #090d16 0%, #3b0764 50%, #0f172a 100%);
+      border: 2px solid #00f5d4;
+    }
+
+    /* Fichas Oficiais 3D */
+    .chip-white {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 9999px;
+      background: radial-gradient(circle at 35% 35%, #ffffff 0%, #e2e8f0 85%, #94a3b8 100%);
+      border: 2.5px dashed #009fe3;
+      box-shadow: 0 2px 0 #64748b, 0 3px 6px rgba(0,0,0,0.35);
+      color: #0f172a;
+      font-family: 'Fredoka', sans-serif;
+      font-weight: 700;
+      font-size: 11px;
+    }
+
+    .chip-black {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 9999px;
+      background: radial-gradient(circle at 35% 35%, #3f3f46 0%, #18181b 80%, #09090b 100%);
+      border: 2.5px dashed #ffcc00;
+      box-shadow: 0 2px 0 #000000, 0 3px 6px rgba(0,0,0,0.45);
+      color: #ffcc00;
+      font-family: 'Fredoka', sans-serif;
+      font-weight: 700;
+      font-size: 10px;
+    }
+
+    @keyframes comicBubblePop {
+      0% { transform: scale(0.25) translateY(15px); opacity: 0; }
+      18% { transform: scale(1.12) translateY(-6px); opacity: 1; }
+      30% { transform: scale(1) translateY(-8px); opacity: 1; }
+      85% { transform: scale(1) translateY(-10px); opacity: 1; }
+      100% { transform: scale(0.8) translateY(-24px); opacity: 0; }
+    }
+
+    .comic-bubble {
+      animation: comicBubblePop 2.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      pointer-events: none;
+      z-index: 60;
+    }
+
+    @keyframes cardDropAnim {
+      0% { transform: scale(1.25) rotate(-8deg); opacity: 0.7; }
+      100% { transform: scale(1) rotate(0deg); opacity: 1; }
+    }
+    .card-drop-anim {
+      animation: cardDropAnim 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    /* Botões com Área de Toque Generosa (>= 48px) */
+    .btn-official-yellow {
+      min-height: 48px;
+      background: linear-gradient(180deg, #ffe033 0%, #f5b800 100%);
+      color: #271500;
+      font-weight: 900;
+      border: 2px solid #ffffff;
+      border-bottom: 4px solid #b38600;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.28);
+      transition: transform 0.1s ease;
+    }
+    .btn-official-yellow:active:not(:disabled) {
+      transform: translateY(3px);
+      border-bottom-width: 2px;
+    }
+    .btn-official-yellow:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .btn-official-blue {
+      min-height: 48px;
+      background: linear-gradient(180deg, #1cb5f6 0%, #0082ba 100%);
+      color: #ffffff;
+      font-weight: 900;
+      border: 2px solid #ffffff;
+      border-bottom: 4px solid #005880;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.28);
+      transition: transform 0.1s ease;
+    }
+    .btn-official-blue:active:not(:disabled) {
+      transform: translateY(3px);
+      border-bottom-width: 2px;
+    }
+    .btn-official-blue:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .btn-official-red {
+      min-height: 48px;
+      background: linear-gradient(180deg, #ff3b47 0%, #c90410 100%);
+      color: #ffffff;
+      font-weight: 900;
+      border: 2px solid #ffffff;
+      border-bottom: 4px solid #800008;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.28);
+      transition: transform 0.1s ease;
+    }
+    .btn-official-red:active:not(:disabled) {
+      transform: translateY(3px);
+      border-bottom-width: 2px;
+    }
+    .btn-official-red:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .panel-board {
+      background: var(--bg-panel);
+      backdrop-filter: blur(10px);
+      border: 2px solid var(--border-glow);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-thumb { background: #ffcc00; border-radius: 99px; }
+  </style>
+</head>
+<body class="fiesta-weave flex flex-col justify-between min-h-dvh" data-theme="classico-oficial">
+
+  <!-- TOAST / AVISOS RÁPIDOS -->
+  <div id="toast-container" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-1.5 pointer-events-none w-11/12 max-w-md"></div>
+
+  <!-- ==================== CABEÇALHO UNIVERSAL ==================== -->
+  <header class="w-full px-2.5 sm:px-4 py-2 flex items-center justify-between bg-black/30 border-b border-white/20 backdrop-blur-md sticky top-0 z-40">
+    <div class="flex items-center gap-1.5 sm:gap-2">
+      <!-- Perfil Local -->
+      <button onclick="openProfileModal()" class="flex items-center gap-2 bg-black/35 hover:bg-black/50 active:scale-95 transition px-2 py-1 rounded-full border border-white/35 min-h-[42px]" title="Editar Perfil">
+        <div id="header-avatar" class="w-8 h-8 rounded-full overflow-hidden bg-pink-900 flex items-center justify-center border-2 border-[#ffcc00] shrink-0"></div>
+        <div class="text-left leading-tight">
+          <span id="header-name" class="font-extrabold text-xs sm:text-sm max-w-[85px] truncate block">Jogador</span>
+          <span id="header-title" class="text-[9px] font-extrabold text-[#ffcc00] block truncate max-w-[85px]">Novato da Lhama</span>
+        </div>
+      </button>
+
+      <!-- Saldo de Moedas -->
+      <button onclick="openShopModal('backs')" class="flex items-center gap-1 bg-black/40 border border-[#ffcc00]/70 px-2.5 py-1.5 rounded-full hover:bg-black/60 active:scale-95 transition min-h-[40px]" title="Abrir Lojinha">
+        <span class="text-sm">🪙</span>
+        <span id="header-coins" class="font-display font-bold text-[#ffcc00] text-xs sm:text-sm">150</span>
+      </button>
+    </div>
+
+    <div class="flex items-center gap-1 sm:gap-1.5">
+      <!-- Lojinha -->
+      <button onclick="openShopModal('backs')" class="px-2.5 py-1.5 rounded-xl bg-[#ffcc00] text-slate-950 text-xs font-black flex items-center gap-1 shadow active:scale-95 min-h-[40px]" title="Lojinha de Skins">
+        <span>🛍️</span>
+        <span class="hidden md:inline">Loja</span>
+      </button>
+
+      <!-- Conquistas & Estatísticas -->
+      <button onclick="openStatsModal()" class="px-2.5 py-1.5 rounded-xl bg-black/35 hover:bg-black/50 text-xs font-extrabold flex items-center gap-1 border border-white/25 min-h-[40px]" title="Conquistas e Placar">
+        <span>🏆</span>
+      </button>
+
+      <!-- Guia Rápido Ilustrado (4 passos) -->
+      <button onclick="openQuickGuide()" class="px-2.5 py-1.5 rounded-xl bg-[#009fe3] hover:brightness-110 text-white text-xs font-extrabold flex items-center gap-1 border border-white/40 min-h-[40px]" title="Como Jogar em 15s">
+        <span>❓</span>
+        <span class="hidden sm:inline">Ajuda</span>
+      </button>
+
+      <!-- Acessibilidade / Modo Leitura Fácil -->
+      <button id="btn-easy-read" onclick="toggleEasyRead()" class="px-2.5 py-1.5 rounded-xl bg-black/35 hover:bg-black/50 text-xs font-extrabold border border-white/25 min-h-[40px]" title="Modo Leitura Fácil (Letras Maiores e Alto Contraste)">
+        👁️
+      </button>
+
+      <!-- Tema -->
+      <button onclick="cycleTheme()" class="px-2.5 py-1.5 rounded-xl bg-black/35 hover:bg-black/50 text-xs font-extrabold border border-white/25 min-h-[40px]" title="Mudar Cor da Mesa">
+        🎨
+      </button>
+
+      <!-- Som -->
+      <button id="btn-sound" onclick="toggleSound()" class="px-2.5 py-1.5 rounded-xl bg-black/35 hover:bg-black/50 text-xs font-extrabold border border-white/25 min-h-[40px]" title="Som">
+        🔊
+      </button>
+    </div>
+  </header>
+
+  <!-- ==================== ÁREA CENTRAL ==================== -->
+  <main class="flex-1 flex flex-col items-center justify-center w-full max-w-5xl mx-auto p-2.5 sm:p-4 relative">
+
+    <!-- ==================== TELA 1: MENU PRINCIPAL ==================== -->
+    <section id="screen-lobby" class="w-full max-w-xl flex flex-col gap-3.5 my-auto">
+      <!-- Logo Oficial -->
+      <div class="text-center pt-1">
+        <div class="lhama-logo-badge mb-2">
+          <div class="flex items-center justify-center gap-2">
+            <span class="text-3xl sm:text-4xl">🦙</span>
+            <span class="lhama-logo-text text-4xl sm:text-5xl">LHAMA</span>
+          </div>
+        </div>
+        <p class="text-xs sm:text-sm font-extrabold text-white drop-shadow">
+          Jogue com a família ou amigos — Solo, no mesmo celular ou Online P2P!
+        </p>
+      </div>
+
+      <!-- VARIANTES: REGRAS DA CASA (Sincronizadas em todos os modos) -->
+      <div class="panel-board rounded-3xl p-3.5 sm:p-4">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs sm:text-sm font-black uppercase tracking-wider text-[#ffcc00] flex items-center gap-1.5">
+            <span>🏠</span> Regras da Casa (Opcionais)
+          </span>
+          <span class="text-[11px] font-bold text-[var(--text-muted)]">Toque para ativar</span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <button type="button" onclick="toggleHouseRule('turbo25')" id="rule-btn-turbo25" class="p-2.5 rounded-2xl bg-white/10 border-2 border-transparent text-left transition active:scale-95">
+            <div class="flex items-center justify-between">
+              <span class="text-base">⚡</span>
+              <span id="rule-badge-turbo25" class="text-[10px] font-black px-2 py-0.5 rounded-full bg-black/40">OFF</span>
+            </div>
+            <div class="font-extrabold text-xs mt-1">Modo Turbo</div>
+            <div class="text-[10px] opacity-80 leading-tight">Fim aos 25 pts (partida rápida)</div>
+          </button>
+
+          <button type="button" onclick="toggleHouseRule('doubleDrop')" id="rule-btn-doubleDrop" class="p-2.5 rounded-2xl bg-white/10 border-2 border-transparent text-left transition active:scale-95">
+            <div class="flex items-center justify-between">
+              <span class="text-base">👯</span>
+              <span id="rule-badge-doubleDrop" class="text-[10px] font-black px-2 py-0.5 rounded-full bg-black/40">OFF</span>
+            </div>
+            <div class="font-extrabold text-xs mt-1">Dupla Queda</div>
+            <div class="text-[10px] opacity-80 leading-tight">Baixe 2 cartas iguais juntas</div>
+          </button>
+
+          <button type="button" onclick="toggleHouseRule('hatSwap')" id="rule-btn-hatSwap" class="p-2.5 rounded-2xl bg-white/10 border-2 border-transparent text-left transition active:scale-95">
+            <div class="flex items-center justify-between">
+              <span class="text-base">🎩</span>
+              <span id="rule-badge-hatSwap" class="text-[10px] font-black px-2 py-0.5 rounded-full bg-black/40">OFF</span>
+            </div>
+            <div class="font-extrabold text-xs mt-1">Troca de Chapéu</div>
+            <div class="text-[10px] opacity-80 leading-tight">Lhama + Lhama troca 1 carta</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- MODO 1: JOGAR SOLO CONTRA BOTS -->
+      <div class="panel-board rounded-3xl p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base sm:text-lg font-bold flex items-center gap-2 text-[#ffcc00]">
+            <span>🤖</span> 1. Jogar Solo (vs Bots)
+          </h2>
+          <label class="flex items-center gap-1.5 text-[11px] font-extrabold cursor-pointer bg-black/35 px-2.5 py-1 rounded-full">
+            <input type="checkbox" id="toggle-visual-aid" checked onchange="toggleVisualAid()" class="accent-[#4ade80] w-4 h-4" />
+            <span>Ajuda Visual</span>
+          </label>
+        </div>
+
+        <div class="grid grid-cols-3 gap-2">
+          <button onclick="selectBotCount(1)" data-bots="1" class="bot-count-btn py-2 rounded-xl font-extrabold text-xs bg-white/10 border-2 border-transparent transition min-h-[48px]">
+            2 Jogadores<br><span class="text-[10px] opacity-80">Você + 1 Bot</span>
+          </button>
+          <button onclick="selectBotCount(2)" data-bots="2" class="bot-count-btn py-2 rounded-xl font-extrabold text-xs bg-white/15 border-2 border-[#ffcc00] transition min-h-[48px]">
+            3 Jogadores<br><span class="text-[10px] opacity-80">Você + 2 Bots</span>
+          </button>
+          <button onclick="selectBotCount(3)" data-bots="3" class="bot-count-btn py-2 rounded-xl font-extrabold text-xs bg-white/10 border-2 border-transparent transition min-h-[48px]">
+            4 Jogadores<br><span class="text-[10px] opacity-80">Você + 3 Bots</span>
+          </button>
+        </div>
+
+        <div class="grid grid-cols-3 gap-2">
+          <button onclick="selectDifficulty('easy')" data-diff="easy" class="diff-btn py-2 rounded-xl font-extrabold text-xs bg-white/10 border-2 border-transparent transition min-h-[48px]">
+            🌱 Fácil<br><span class="text-[10px] opacity-80">Crianças/Iniciante</span>
+          </button>
+          <button onclick="selectDifficulty('medium')" data-diff="medium" class="diff-btn py-2 rounded-xl font-extrabold text-xs bg-white/15 border-2 border-[#009fe3] transition min-h-[48px]">
+            🔥 Médio<br><span class="text-[10px] opacity-80">Equilibrado</span>
+          </button>
+          <button onclick="selectDifficulty('hard')" data-diff="hard" class="diff-btn py-2 rounded-xl font-extrabold text-xs bg-white/10 border-2 border-transparent transition min-h-[48px]">
+            🧠 Difícil<br><span class="text-[10px] opacity-80">Mestre</span>
+          </button>
+        </div>
+
+        <button onclick="startSoloGame()" class="btn-official-yellow w-full py-3 rounded-2xl font-display text-base sm:text-lg">
+          🎮 INICIAR PARTIDA SOLO
+        </button>
+      </div>
+
+      <!-- MODO 2: PASSA E JOGA (MESMO CELULAR) & MODO 3: SALA ONLINE P2P -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <!-- Passa e Joga -->
+        <div class="panel-board rounded-3xl p-4 flex flex-col justify-between gap-2.5">
+          <div>
+            <h2 class="text-base font-bold flex items-center gap-1.5 text-[#4ade80]">
+              <span>📱</span> 2. Passa e Joga
+            </h2>
+            <p class="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">
+              2 a 4 pessoas jogando no mesmo aparelho com tela de sigilo entre turnos.
+            </p>
+          </div>
+          <button onclick="openPassAndPlaySetup()" class="btn-official-yellow w-full py-2.5 rounded-2xl text-xs sm:text-sm">
+            👨‍👩‍👧‍👦 MESA NO MESMO APARELHO
+          </button>
+        </div>
+
+        <!-- Grupo Online P2P -->
+        <div class="panel-board rounded-3xl p-4 flex flex-col justify-between gap-2.5">
+          <div>
+            <h2 class="text-base font-bold flex items-center gap-1.5 text-[#009fe3]">
+              <span>📡</span> 3. Online P2P
+            </h2>
+            <p class="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">
+              Cada um no seu celular via código de 4 dígitos, link ou QR Code.
+            </p>
+          </div>
+          <div class="flex flex-col gap-2">
+            <button onclick="createP2PRoom()" class="btn-official-blue w-full py-2 rounded-2xl text-xs">
+              ➕ CRIAR SALA (4 DÍGITOS)
+            </button>
+            <div class="flex gap-1.5">
+              <input id="join-room-code" type="text" maxlength="4" placeholder="CÓDIGO" class="w-full bg-black/45 border-2 border-white/40 focus:border-[#ffcc00] rounded-2xl px-2 py-2 text-center font-display font-bold uppercase tracking-widest text-sm outline-none text-white placeholder-white/40 min-h-[48px]" />
+              <button onclick="joinP2PRoom()" class="btn-official-yellow px-3.5 rounded-2xl text-xs shrink-0">
+                ENTRAR
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TELA 2: SALA DE ESPERA P2P (COM QR CODE & LINK) ==================== -->
+    <section id="screen-p2p-lobby" class="hidden w-full max-w-lg panel-board rounded-3xl p-5 flex-col gap-4 my-auto">
+      <div class="flex items-center justify-between">
+        <button onclick="leaveP2PRoom()" class="text-xs font-extrabold px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 min-h-[42px]">
+          ← Voltar
+        </button>
+        <span id="p2p-role-badge" class="text-xs font-extrabold px-3 py-1 rounded-full bg-[#ffcc00] text-slate-900">ANFITRIÃO</span>
+      </div>
+
+      <div class="bg-black/40 rounded-2xl p-4 border-2 border-white/20 flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div class="text-center sm:text-left flex-1">
+          <span class="text-xs uppercase tracking-widest text-[var(--text-muted)] font-extrabold">Código da Sala</span>
+          <div class="flex items-center justify-center sm:justify-start gap-2 mt-1">
+            <span id="p2p-room-code-display" class="font-display text-4xl font-bold tracking-[0.2em] text-[#ffcc00]">----</span>
+            <button onclick="copyRoomCode()" class="p-2.5 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 text-sm font-bold min-h-[44px]" title="Copiar Código">
+              📋
+            </button>
+          </div>
+          <button onclick="copyInviteLink()" class="mt-2 w-full sm:w-auto px-3 py-2 rounded-xl bg-[#3aaa35] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow active:scale-95">
+            <span>🔗</span> Copiar Link Direto (WhatsApp)
+          </button>
+          <p id="p2p-status-text" class="text-xs text-emerald-300 mt-2 font-bold">Abrindo sala...</p>
+        </div>
+
+        <!-- QR Code Canvas -->
+        <div class="flex flex-col items-center bg-white p-2 rounded-2xl shrink-0">
+          <canvas id="p2p-qr-canvas" width="108" height="108"></canvas>
+          <span class="text-[9px] font-black text-slate-900 mt-1">Aponte a câmera</span>
+        </div>
+      </div>
+
+      <!-- Opções do Anfitrião -->
+      <div id="p2p-host-options" class="flex flex-wrap items-center justify-between gap-2 bg-black/30 p-3 rounded-2xl border border-white/15 text-xs">
+        <label class="flex items-center gap-1.5 font-extrabold cursor-pointer">
+          <input type="checkbox" id="p2p-fill-bots" checked onchange="renderP2PLobby()" class="accent-[#ffcc00] w-4 h-4 rounded" />
+          <span>Completar vagas com Bots</span>
+        </label>
+        <label class="flex items-center gap-1.5 font-extrabold cursor-pointer">
+          <input type="checkbox" id="p2p-turn-timer-opt" checked class="accent-[#009fe3] w-4 h-4 rounded" />
+          <span>⏱️ Timer de 30s por turno</span>
+        </label>
+      </div>
+
+      <div>
+        <span class="text-xs font-extrabold uppercase text-[var(--text-muted)] block mb-2">Jogadores na Sala (<span id="p2p-player-count">1</span>/4)</span>
+        <div id="p2p-players-list" class="flex flex-col gap-2"></div>
+      </div>
+
+      <button id="btn-start-p2p-game" onclick="hostStartP2PGame()" class="btn-official-yellow w-full py-3.5 rounded-2xl font-display text-lg">
+        🚀 COMEÇAR PARTIDA
+      </button>
+      <button id="btn-ready-p2p" onclick="toggleP2PReady()" class="hidden btn-official-blue w-full py-3.5 rounded-2xl font-display text-lg">
+        ✅ ESTOU PRONTO
+      </button>
+    </section>
+
+    <!-- ==================== TELA 3: MESA OFICIAL DE JOGO ==================== -->
+    <section id="screen-game" class="hidden w-full flex-1 flex flex-col justify-between gap-2 py-0.5 relative">
+
+      <!-- Barra Superior da Partida -->
+      <div class="flex flex-wrap items-center justify-between gap-1.5 bg-black/40 px-3 py-1.5 rounded-2xl border border-white/20 text-xs">
+        <div class="flex items-center gap-2">
+          <span class="font-extrabold text-[#ffcc00]">Rodada <span id="game-round-num">1</span></span>
+          <span class="opacity-40">|</span>
+          <span class="font-bold">Fim aos <strong id="game-target-pts">40 pts</strong></span>
+          <span id="active-house-rules-badges" class="hidden sm:inline-flex gap-1"></span>
+        </div>
+        <div class="flex items-center gap-2">
+          <span id="turn-timer-badge" class="hidden px-2 py-0.5 rounded-full bg-[#ffcc00] text-slate-950 font-display font-bold text-xs">⏱️ 30s</span>
+          <span id="game-mode-badge" class="px-2 py-0.5 rounded-full bg-white/15 font-extrabold text-[11px]">Solo</span>
+          <button onclick="leaveToLobby()" class="px-3 py-1 rounded-lg bg-[#e30613] text-white font-extrabold">Sair</button>
+        </div>
+      </div>
+
+      <!-- OPONENTES -->
+      <div id="opponents-area" class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+      </div>
+
+      <!-- CENTRO DA MESA: MONTE DE COMPRA + PILHA DE DESCARTE -->
+      <div class="flex-1 flex flex-col items-center justify-center my-1 relative min-h-[210px]">
+
+        <!-- Banner de Dica Tática -->
+        <div id="hint-banner" class="hidden mb-2 px-3.5 py-2 rounded-2xl bg-slate-950/95 border-2 border-[#4ade80] text-emerald-200 text-xs sm:text-sm font-extrabold max-w-md text-center shadow-xl z-30">
+        </div>
+
+        <div class="flex items-center justify-center gap-4 sm:gap-8">
+          <!-- MONTE DE COMPRA -->
+          <div class="flex flex-col items-center gap-1.5">
+            <button id="btn-draw-pile" onclick="humanDrawCard()" class="official-card-back w-24 h-[8.5rem] sm:w-28 sm:h-40 relative group active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed">
+              <div id="deck-back-inner" class="official-card-back-inner back-style-oficial">
+                <span class="text-2xl sm:text-3xl mb-0.5 drop-shadow">🦙</span>
+                <span class="lhama-logo-text text-base sm:text-lg -rotate-6">LHAMA</span>
+                <span class="mt-1 px-2 py-0.5 rounded-full bg-black/65 text-[10px] font-extrabold text-[#ffcc00]">
+                  COMPRAR
+                </span>
+              </div>
+              <span id="deck-count-badge" class="absolute -bottom-2.5 left-1/2 -translate-x-1/2 bg-slate-950 text-white text-[11px] font-extrabold px-2.5 py-0.5 rounded-full border-2 border-white whitespace-nowrap shadow">
+                32 cartas
+              </span>
+            </button>
+          </div>
+
+          <!-- Guia Visual de Sequência Passo a Passo -->
+          <div class="flex flex-col items-center text-center bg-black/40 px-3 py-2.5 rounded-2xl border border-white/25 max-w-[130px]">
+            <span class="text-[10px] uppercase tracking-wider font-extrabold text-[#ffcc00]">Aceita na mesa</span>
+            <span id="valid-moves-pill" class="font-display text-sm sm:text-base font-bold text-white leading-tight my-1">
+              1 ou 2
+            </span>
+            <span class="text-[10px] font-extrabold text-white/85 bg-white/15 px-2 py-0.5 rounded-full">
+              6 ➔ 🦙 ➔ 1
+            </span>
+          </div>
+
+          <!-- PILHA DE DESCARTE -->
+          <div class="flex flex-col items-center gap-1.5">
+            <div id="discard-pile-slot" class="w-24 h-[8.5rem] sm:w-28 sm:h-40 flex items-center justify-center">
+            </div>
+            <span class="text-[11px] font-extrabold text-white drop-shadow">Carta da Mesa</span>
+          </div>
+        </div>
+
+        <!-- Status do Turno / Aviso de Último Ativo -->
+        <div class="mt-3 flex flex-col items-center gap-1">
+          <div id="turn-indicator" class="px-4 py-1.5 rounded-full bg-black/55 border-2 border-white/35 text-xs sm:text-sm font-extrabold flex items-center gap-2 shadow text-center">
+            <span id="turn-dot" class="w-2.5 h-2.5 rounded-full bg-[#3aaa35] animate-ping shrink-0"></span>
+            <span id="turn-indicator-text">Sua vez de jogar!</span>
+          </div>
+          <div id="last-active-warning" class="hidden px-3 py-0.5 rounded-full bg-[#e30613] border border-white text-[11px] font-extrabold text-white shadow">
+            🚫 Último ativo na rodada: proibido comprar cartas!
+          </div>
+        </div>
+      </div>
+
+      <!-- ÁREA DO JOGADOR LOCAL -->
+      <div class="panel-board rounded-3xl p-3 sm:p-4 flex flex-col gap-2.5 relative">
+        <!-- Container de Sticker -->
+        <div id="local-sticker-slot" class="absolute -top-16 left-6 pointer-events-none z-50"></div>
+
+        <!-- Linha Superior: Avatar + Fichas 3D + Botões -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <div id="local-player-avatar" class="w-11 h-11 rounded-full overflow-hidden border-2 border-[#ffcc00] bg-pink-950 shrink-0 shadow"></div>
+            <div>
+              <div class="flex items-center gap-1.5">
+                <span id="local-player-name" class="font-extrabold text-sm sm:text-base">Você</span>
+                <span id="local-player-status" class="text-[10px] px-2 py-0.5 rounded-full bg-[#3aaa35] text-white font-extrabold">Ativo</span>
+              </div>
+              <div class="flex items-center gap-2 mt-1" title="Ficha Preta = 10 pts | Ficha Branca = 1 pt">
+                <div class="flex items-center gap-1">
+                  <span class="chip-black">10</span>
+                  <span id="local-black-tokens" class="font-extrabold text-xs sm:text-sm">0</span>
+                </div>
+                <div class="flex items-center gap-1">
+                  <span class="chip-white">1</span>
+                  <span id="local-white-tokens" class="font-extrabold text-xs sm:text-sm">0</span>
+                </div>
+                <span class="px-2 py-0.5 rounded-full bg-black/45 text-[#ffcc00] font-display font-bold text-xs sm:text-sm">
+                  <span id="local-total-points">0</span> pts
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Botões de Ação com Área de Toque >= 48px -->
+          <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <!-- Dica Tática -->
+            <button id="btn-hint" onclick="useTacticalHint()" class="px-3 py-2 rounded-xl bg-[#3aaa35] hover:brightness-110 border-2 border-white text-white text-xs font-extrabold flex items-center gap-1 shadow active:scale-95 transition min-h-[46px]">
+              <span>💡</span>
+              <span id="hint-cost-label">Dica Grátis</span>
+            </button>
+
+            <!-- Stickers -->
+            <button onclick="toggleStickerDrawer()" class="px-3 py-2 rounded-xl bg-[#662483] hover:brightness-110 border-2 border-white text-white text-xs font-extrabold flex items-center gap-1 shadow active:scale-95 transition min-h-[46px]">
+              <span>🦙💬</span>
+              <span class="hidden sm:inline">Stickers</span>
+            </button>
+
+            <!-- Sair da Rodada -->
+            <button id="btn-quit-round" onclick="humanQuitRound()" class="btn-official-red px-3.5 py-2 rounded-xl text-xs flex items-center gap-1">
+              <span>🏳️</span>
+              <span>Sair da Rodada</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Banner de Dupla Queda (Quando a regra da casa está ativa e o jogador tem par jogável) -->
+        <div id="double-drop-bar" class="hidden items-center justify-between gap-2 bg-[#ffcc00]/20 border-2 border-[#ffcc00] px-3 py-2 rounded-2xl">
+          <span class="text-xs font-extrabold text-[#ffcc00]">👯 Regra Dupla Queda: Você tem cartas repetidas jogáveis!</span>
+          <button id="btn-execute-double-drop" onclick="humanPlayDoubleDrop()" class="px-3 py-1.5 rounded-xl bg-[#ffcc00] text-slate-950 font-black text-xs shadow active:scale-95">
+            Baixar Par Agora!
+          </button>
+        </div>
+
+        <!-- Gaveta de Stickers -->
+        <div id="sticker-drawer" class="hidden grid-cols-2 sm:grid-cols-4 gap-1.5 bg-black/50 p-2 rounded-2xl border border-white/25">
+          <button onclick="sendSticker('🦙😎', 'Toma essa Lhama!')" class="p-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-left transition active:scale-95 min-h-[46px]">
+            <span class="text-xl">🦙😎</span>
+            <span class="text-[11px] font-extrabold leading-tight">Toma essa Lhama!</span>
+          </button>
+          <button onclick="sendSticker('🌵😅', 'Sem saída!')" class="p-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-left transition active:scale-95 min-h-[46px]">
+            <span class="text-xl">🌵😅</span>
+            <span class="text-[11px] font-extrabold leading-tight">Sem saída!</span>
+          </button>
+          <button onclick="sendSticker('🎉🦙', 'Bateu!')" class="p-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-left transition active:scale-95 min-h-[46px]">
+            <span class="text-xl">🎉🦙</span>
+            <span class="text-[11px] font-extrabold leading-tight">Bateu!</span>
+          </button>
+          <button onclick="sendSticker('😱⚫', 'Ai, 10 pontos!')" class="p-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-left transition active:scale-95 min-h-[46px]">
+            <span class="text-xl">😱⚫</span>
+            <span class="text-[11px] font-extrabold leading-tight">Ai, 10 pontos!</span>
+          </button>
+          <button onclick="sendSticker('🤔🃏', 'Pensando...')" class="p-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-left transition active:scale-95 min-h-[46px]">
+            <span class="text-xl">🤔🃏</span>
+            <span class="text-[11px] font-extrabold leading-tight">Pensando...</span>
+          </button>
+          <button onclick="sendSticker('👏✨', 'Boa jogada!')" class="p-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-left transition active:scale-95 min-h-[46px]">
+            <span class="text-xl">👏✨</span>
+            <span class="text-[11px] font-extrabold leading-tight">Boa jogada!</span>
+          </button>
+          <button onclick="sendSticker('🍀🔥', 'Sorte pura!')" class="p-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-left transition active:scale-95 min-h-[46px]">
+            <span class="text-xl">🍀🔥</span>
+            <span class="text-[11px] font-extrabold leading-tight">Sorte pura!</span>
+          </button>
+          <button onclick="sendSticker('🏃💨', 'Fuga tática!')" class="p-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-left transition active:scale-95 min-h-[46px]">
+            <span class="text-xl">🏃💨</span>
+            <span class="text-[11px] font-extrabold leading-tight">Fuga tática!</span>
+          </button>
+        </div>
+
+        <!-- Mão de Cartas Oficiais do Jogador -->
+        <div id="player-hand" class="flex items-center justify-center flex-wrap gap-2 sm:gap-2.5 pt-2 pb-1 min-h-[130px]">
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ==================== CORTINA DE PRIVACIDADE (PASSA E JOGA) ==================== -->
+  <div id="modal-pass-privacy" class="fixed inset-0 bg-slate-950/98 z-50 hidden flex-col items-center justify-center p-6 text-center">
+    <div class="panel-board rounded-3xl max-w-md w-full p-6 flex flex-col items-center gap-4 border-4 border-[#ffcc00]">
+      <span class="text-5xl">📱🙈</span>
+      <span class="text-xs uppercase tracking-widest font-black text-[#ffcc00]">Modo Passa e Joga</span>
+      <h2 class="text-2xl sm:text-3xl font-bold font-display text-white">
+        Passe o aparelho para:<br>
+        <span id="pass-next-player-name" class="text-[#4ade80]">Jogador 2</span>
+      </h2>
+      <p class="text-xs sm:text-sm text-[var(--text-muted)]">
+        As cartas estão ocultas para ninguém espiar! Quando estiver com o celular em mãos, toque abaixo.
+      </p>
+      <button onclick="revealPassAndPlayTurn()" class="btn-official-yellow w-full py-4 rounded-2xl font-display text-lg">
+        👀 VER MINHAS CARTAS
+      </button>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: CONFIGURAÇÃO PASSA E JOGA ==================== -->
+  <div id="modal-pass-setup" class="fixed inset-0 bg-black/85 backdrop-blur-md z-50 hidden items-center justify-center p-4 overflow-y-auto">
+    <div class="panel-board rounded-3xl w-full max-w-md p-5 flex flex-col gap-4 my-auto">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xl font-bold font-display text-[#4ade80]">📱 Configurar Passa e Joga</h2>
+        <button onclick="toggleModal('modal-pass-setup', false)" class="w-9 h-9 rounded-full bg-white/15 font-extrabold">✕</button>
+      </div>
+      <p class="text-xs text-[var(--text-muted)]">Escolha quantos jogadores estão na roda (2 a 4) e edite os nomes:</p>
+
+      <div class="grid grid-cols-3 gap-2">
+        <button onclick="setPassCount(2)" data-pcount="2" class="pcount-btn py-2.5 rounded-xl font-extrabold text-xs bg-white/15 border-2 border-[#4ade80]">2 Pessoas</button>
+        <button onclick="setPassCount(3)" data-pcount="3" class="pcount-btn py-2.5 rounded-xl font-extrabold text-xs bg-white/10 border-2 border-transparent">3 Pessoas</button>
+        <button onclick="setPassCount(4)" data-pcount="4" class="pcount-btn py-2.5 rounded-xl font-extrabold text-xs bg-white/10 border-2 border-transparent">4 Pessoas</button>
+      </div>
+
+      <div id="pass-players-inputs" class="flex flex-col gap-2"></div>
+
+      <button onclick="startPassAndPlayGame()" class="btn-official-yellow w-full py-3.5 rounded-2xl font-display text-base">
+        🎮 COMEÇAR NO MESMO APARELHO
+      </button>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: TROCA DE CHAPÉU (ESCOLHER OPONENTE) ==================== -->
+  <div id="modal-hat-swap" class="fixed inset-0 bg-black/85 backdrop-blur-md z-50 hidden items-center justify-center p-4">
+    <div class="panel-board rounded-3xl w-full max-w-sm p-5 text-center flex flex-col gap-4 border-2 border-[#ffcc00]">
+      <div class="text-4xl">🎩🦙</div>
+      <h2 class="text-xl font-bold font-display text-[#ffcc00]">Troca de Chapéu!</h2>
+      <p class="text-xs sm:text-sm font-bold text-white">
+        Você jogou Lhama sobre Lhama! Escolha um oponente para trocar <strong>1 carta aleatória</strong> da mão:
+      </p>
+      <div id="hat-swap-targets" class="flex flex-col gap-2"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: LOJINHA & CUSTOMIZAÇÃO ==================== -->
+  <div id="modal-shop" class="fixed inset-0 bg-black/85 backdrop-blur-md z-50 hidden items-center justify-center p-4 overflow-y-auto">
+    <div class="panel-board rounded-3xl w-full max-w-lg p-5 flex flex-col gap-4 my-auto">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <h2 class="text-xl font-bold font-display text-[#ffcc00]">🛍️ Lojinha da Lhama</h2>
+          <span class="px-2.5 py-0.5 rounded-full bg-black/50 border border-[#ffcc00] text-xs font-display font-bold text-[#ffcc00]">
+            🪙 <span id="shop-coins-display">150</span>
+          </span>
+        </div>
+        <button onclick="toggleModal('modal-shop', false)" class="w-9 h-9 rounded-full bg-white/15 font-extrabold">✕</button>
+      </div>
+
+      <!-- Abas da Lojinha -->
+      <div class="grid grid-cols-3 gap-1.5 bg-black/40 p-1.5 rounded-2xl">
+        <button onclick="renderShopTab('backs')" id="shop-tab-backs" class="py-2 rounded-xl text-xs font-extrabold bg-[#ffcc00] text-slate-950">🃏 Versos</button>
+        <button onclick="renderShopTab('skins')" id="shop-tab-skins" class="py-2 rounded-xl text-xs font-extrabold text-white">🦙 Lhamas</button>
+        <button onclick="renderShopTab('titles')" id="shop-tab-titles" class="py-2 rounded-xl text-xs font-extrabold text-white">🏷️ Títulos</button>
+      </div>
+
+      <div id="shop-items-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[55vh] overflow-y-auto pr-1">
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: CONQUISTAS & ESTATÍSTICAS ==================== -->
+  <div id="modal-stats" class="fixed inset-0 bg-black/85 backdrop-blur-md z-50 hidden items-center justify-center p-4 overflow-y-auto">
+    <div class="panel-board rounded-3xl w-full max-w-lg p-5 flex flex-col gap-4 my-auto">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xl font-bold font-display text-[#ffcc00]">🏆 Suas Conquistas & Placar</h2>
+        <button onclick="toggleModal('modal-stats', false)" class="w-9 h-9 rounded-full bg-white/15 font-extrabold">✕</button>
+      </div>
+
+      <!-- Resumo Numérico -->
+      <div class="grid grid-cols-4 gap-2 text-center">
+        <div class="bg-black/40 p-2.5 rounded-2xl border border-white/15">
+          <div id="stat-played" class="font-display text-xl font-bold text-white">0</div>
+          <div class="text-[10px] font-bold text-[var(--text-muted)]">Partidas</div>
+        </div>
+        <div class="bg-black/40 p-2.5 rounded-2xl border border-white/15">
+          <div id="stat-wins" class="font-display text-xl font-bold text-[#4ade80]">0</div>
+          <div class="text-[10px] font-bold text-[var(--text-muted)]">Vitórias</div>
+        </div>
+        <div class="bg-black/40 p-2.5 rounded-2xl border border-white/15">
+          <div id="stat-streak" class="font-display text-xl font-bold text-[#ffcc00]">0</div>
+          <div class="text-[10px] font-bold text-[var(--text-muted)]">Sequência</div>
+        </div>
+        <div class="bg-black/40 p-2.5 rounded-2xl border border-white/15">
+          <div id="stat-knockouts" class="font-display text-xl font-bold text-[#009fe3]">0</div>
+          <div class="text-[10px] font-bold text-[var(--text-muted)]">Batidas</div>
+        </div>
+      </div>
+
+      <!-- Lista de Conquistas -->
+      <div id="achievements-list" class="flex flex-col gap-2 max-h-[48vh] overflow-y-auto pr-1"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: GUIA RÁPIDO ILUSTRADO (4 SLIDES PARA TODAS AS IDADES) ==================== -->
+  <div id="modal-quick-guide" class="fixed inset-0 bg-black/85 backdrop-blur-md z-50 hidden items-center justify-center p-4">
+    <div class="panel-board rounded-3xl w-full max-w-md p-5 flex flex-col gap-4 text-center border-2 border-[#009fe3]">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-black uppercase tracking-wider text-[#009fe3]">Como Jogar em 15 Segundos</span>
+        <button onclick="toggleModal('modal-quick-guide', false)" class="w-8 h-8 rounded-full bg-white/15 font-extrabold">✕</button>
+      </div>
+
+      <div id="guide-slide-content" class="min-h-[210px] flex flex-col items-center justify-center gap-3 bg-black/35 p-4 rounded-2xl border border-white/15">
+      </div>
+
+      <div class="flex items-center justify-between gap-2">
+        <button id="btn-guide-prev" onclick="changeGuideSlide(-1)" class="px-4 py-2.5 rounded-xl bg-white/15 font-extrabold text-xs min-h-[44px]">← Anterior</button>
+        <div id="guide-dots" class="flex gap-1.5"></div>
+        <button id="btn-guide-next" onclick="changeGuideSlide(1)" class="btn-official-blue px-4 py-2 rounded-xl text-xs">Próximo →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: PERFIL LOCAL & CÂMERA/GALERIA ==================== -->
+  <div id="modal-profile" class="fixed inset-0 bg-black/80 backdrop-blur-md z-50 hidden items-center justify-center p-4 overflow-y-auto">
+    <div class="panel-board rounded-3xl w-full max-w-md p-5 flex flex-col gap-4 my-auto">
+      <div class="text-center">
+        <div class="lhama-logo-badge scale-75 mb-1">
+          <span class="lhama-logo-text text-2xl">🦙 LHAMA</span>
+        </div>
+        <h2 class="text-xl font-bold font-display text-[#ffcc00]">Seu Perfil de Jogador</h2>
+        <p class="text-xs text-[var(--text-muted)]">Salvo no aparelho — sem e-mail ou senha.</p>
+      </div>
+
+      <div class="flex flex-col items-center gap-2">
+        <div id="profile-avatar-preview" class="w-24 h-24 rounded-full overflow-hidden border-4 border-[#ffcc00] bg-pink-950 flex items-center justify-center shadow-xl">
+        </div>
+
+        <div class="flex gap-2 mt-1">
+          <button type="button" onclick="openCameraCapture()" class="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-xs font-extrabold flex items-center gap-1.5 min-h-[44px]">
+            <span>📷</span> Câmera
+          </button>
+          <label class="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer min-h-[44px]">
+            <span>🖼️</span> Galeria
+            <input type="file" id="avatar-file-input" accept="image/*" class="hidden" onchange="handleGalleryUpload(event)" />
+          </label>
+        </div>
+      </div>
+
+      <div id="camera-box" class="hidden flex-col items-center gap-2 bg-black/45 p-3 rounded-2xl">
+        <video id="camera-video" autoplay playsinline class="w-36 h-36 object-cover rounded-full border-2 border-[#ffcc00]"></video>
+        <div class="flex gap-2">
+          <button type="button" onclick="snapCameraPhoto()" class="btn-official-blue px-3 py-1.5 rounded-xl text-xs">📸 Tirar Foto</button>
+          <button type="button" onclick="closeCameraCapture()" class="px-3 py-1.5 rounded-xl bg-white/15 text-xs font-extrabold">Cancelar</button>
+        </div>
+      </div>
+
+      <div>
+        <span class="text-[11px] font-extrabold uppercase tracking-wider text-[var(--text-muted)] block mb-1.5">Ou escolha um Avatar Lhama:</span>
+        <div id="svg-avatar-grid" class="grid grid-cols-5 gap-2">
+        </div>
+      </div>
+
+      <div>
+        <label class="text-xs font-extrabold uppercase tracking-wider text-[var(--text-muted)] block mb-1">Seu Apelido</label>
+        <input id="profile-name-input" type="text" maxlength="16" placeholder="Ex: LhamaMaster" class="w-full bg-black/45 border-2 border-white/30 focus:border-[#ffcc00] rounded-2xl px-4 py-3 font-extrabold text-white outline-none" />
+      </div>
+
+      <button onclick="saveProfile()" class="btn-official-yellow w-full py-3.5 rounded-2xl font-display text-base">
+        ✅ SALVAR E JOGAR
+      </button>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: ESCOLHA DE DEVOLUÇÃO DE FICHA (BATEU!) ==================== -->
+  <div id="modal-chip-return" class="fixed inset-0 bg-black/85 backdrop-blur-md z-50 hidden items-center justify-center p-4">
+    <div class="panel-board rounded-3xl w-full max-w-sm p-5 text-center flex flex-col gap-4 border-2 border-[#ffcc00]">
+      <div class="text-4xl">🎉🦙</div>
+      <h2 class="text-2xl font-bold font-display text-[#ffcc00]">VOCÊ BATEU!</h2>
+      <p class="text-xs sm:text-sm font-bold text-white">
+        Ao zerar a mão, você devolve <strong>1 ficha</strong> ao banco. Qual ficha deseja devolver?
+      </p>
+      <div class="grid grid-cols-2 gap-3">
+        <button onclick="confirmHumanChipReturn('black')" class="p-3.5 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border-2 border-[#ffcc00] flex flex-col items-center gap-1.5 active:scale-95 transition">
+          <span class="chip-black scale-125 my-1">10</span>
+          <span class="font-extrabold text-xs text-[#ffcc00]">Ficha Preta</span>
+          <span class="text-[11px] text-emerald-300 font-bold">-10 pontos!</span>
+        </button>
+        <button onclick="confirmHumanChipReturn('white')" class="p-3.5 rounded-2xl bg-slate-100 hover:bg-white border-2 border-[#009fe3] flex flex-col items-center gap-1.5 text-slate-900 active:scale-95 transition">
+          <span class="chip-white scale-125 my-1">1</span>
+          <span class="font-extrabold text-xs">Ficha Branca</span>
+          <span class="text-[11px] text-blue-700 font-bold">-1 ponto</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: RESUMO DA RODADA / CAMPEÃO ==================== -->
+  <div id="modal-round-summary" class="fixed inset-0 bg-black/85 backdrop-blur-md z-50 hidden items-center justify-center p-4 overflow-y-auto">
+    <div class="panel-board rounded-3xl w-full max-w-lg p-5 flex flex-col gap-3.5 my-auto">
+      <div class="text-center">
+        <span id="summary-emoji" class="text-4xl">🏆</span>
+        <h2 id="summary-title" class="text-2xl font-bold font-display text-[#ffcc00]">Fim da Rodada!</h2>
+        <p id="summary-subtitle" class="text-xs font-bold text-[var(--text-muted)] mt-0.5">Cartas repetidas na mão valem 0 pts extras!</p>
+      </div>
+
+      <div class="bg-black/40 border border-[#ffcc00]/50 rounded-2xl px-4 py-2 flex items-center justify-between">
+        <span class="text-xs font-extrabold text-white">Moedas ganhas:</span>
+        <span id="summary-coins-earned" class="font-display font-bold text-[#ffcc00] text-base">+25 🪙</span>
+      </div>
+
+      <div id="summary-players-list" class="flex flex-col gap-2 max-h-[46vh] overflow-y-auto pr-1">
+      </div>
+
+      <button id="btn-next-round" onclick="proceedAfterSummary()" class="btn-official-yellow w-full py-3.5 rounded-2xl font-display text-base">
+        ➡️ PRÓXIMA RODADA
+      </button>
+    </div>
+  </div>
+
+  <canvas id="avatar-crop-canvas" width="160" height="160" class="hidden"></canvas>
+
+  <script>
+    /* ============================================================================
+       1. PWA MANIFEST & DEEP LINK (?sala=ABCD) PARA GITHUB PAGES
+    ============================================================================ */
+    (function setupPWA() {
+      const link = document.createElement('link');
+      link.rel = 'manifest';
+      link.href = 'manifest.webmanifest';
+      document.head.appendChild(link);
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW LHAMA falhou:', e));
+        });
+      }
+    })();
+
+    /* ============================================================================
+       2. SINTETIZADOR DE EFEITOS SONOROS (WEB AUDIO API)
+    ============================================================================ */
+    const SoundFX = {
+      ctx: null,
+      muted: localStorage.getItem('lhama_muted') === 'true',
+      init() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) this.ctx = new AudioCtx();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+      },
+      play(type) {
+        if (this.muted) return;
+        this.init();
+        if (!this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+
+        if (type === 'card') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(360, now);
+          osc.frequency.exponentialRampToValueAtTime(660, now + 0.08);
+          gain.gain.setValueAtTime(0.18, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.09);
+          osc.start(now); osc.stop(now + 0.1);
+        } else if (type === 'draw') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(480, now);
+          osc.frequency.exponentialRampToValueAtTime(240, now + 0.11);
+          gain.gain.setValueAtTime(0.15, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+          osc.start(now); osc.stop(now + 0.13);
+        } else if (type === 'llama') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(330, now);
+          osc.frequency.linearRampToValueAtTime(720, now + 0.12);
+          osc.frequency.linearRampToValueAtTime(540, now + 0.25);
+          gain.gain.setValueAtTime(0.15, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.28);
+          osc.start(now); osc.stop(now + 0.29);
+        } else if (type === 'chip') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(1200, now);
+          osc.frequency.exponentialRampToValueAtTime(1850, now + 0.07);
+          gain.gain.setValueAtTime(0.14, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.08);
+          osc.start(now); osc.stop(now + 0.09);
+        } else if (type === 'quit') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(380, now);
+          osc.frequency.linearRampToValueAtTime(210, now + 0.2);
+          gain.gain.setValueAtTime(0.16, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.22);
+          osc.start(now); osc.stop(now + 0.23);
+        } else if (type === 'buzz') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(150, now);
+          osc.frequency.linearRampToValueAtTime(110, now + 0.15);
+          gain.gain.setValueAtTime(0.14, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.16);
+          osc.start(now); osc.stop(now + 0.17);
+        } else if (type === 'win') {
+          [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+            const o = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            o.type = 'triangle';
+            o.connect(g); g.connect(this.ctx.destination);
+            o.frequency.setValueAtTime(freq, now + i * 0.08);
+            g.gain.setValueAtTime(0.16, now + i * 0.08);
+            g.gain.exponentialRampToValueAtTime(0.01, now + i * 0.08 + 0.24);
+            o.start(now + i * 0.08); o.stop(now + i * 0.08 + 0.25);
+          });
+        } else if (type === 'sticker') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(600, now);
+          osc.frequency.exponentialRampToValueAtTime(950, now + 0.13);
+          gain.gain.setValueAtTime(0.14, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.14);
+          osc.start(now); osc.stop(now + 0.15);
+        }
+      }
+    };
+
+    function toggleSound() {
+      SoundFX.muted = !SoundFX.muted;
+      localStorage.setItem('lhama_muted', SoundFX.muted);
+      document.getElementById('btn-sound').textContent = SoundFX.muted ? '🔇' : '🔊';
+      if (!SoundFX.muted) SoundFX.play('card');
+    }
+
+    /* ============================================================================
+       3. LOJINHA, CONQUISTAS & PERFIL LOCAL
+    ============================================================================ */
+    const SHOP_CATALOG = {
+      backs: [
+        { id: 'back-style-oficial', name: 'Clássico Oficial', price: 0, icon: '🦙', desc: 'Listras magenta originais' },
+        { id: 'back-style-cordel', name: 'Cordel Nordestino', price: 120, icon: '🌵', desc: 'Xilogravura dourada e preta' },
+        { id: 'back-style-pixel', name: 'Pixel Art 8-Bit', price: 180, icon: '👾', desc: 'Retrô arcade vibrante' },
+        { id: 'back-style-inca', name: 'Ouro Inca', price: 240, icon: '☀️', desc: 'Relíquia dourada dos Andes' },
+        { id: 'back-style-cyber', name: 'Neon Cyberpunk', price: 300, icon: '⚡', desc: 'Futurista roxo e ciano' }
+      ],
+      skins: [
+        { id: 'skin-chullo', name: 'Lhama Chullo', price: 0, icon: '🦙', desc: 'Gorro andino clássico' },
+        { id: 'skin-juliete', name: 'Lhama de Juliete', price: 150, icon: '🕶️', desc: 'Óculos espelhado no estilo' },
+        { id: 'skin-cangaceira', name: 'Lhama Cangaceira', price: 220, icon: '🤠', desc: 'Chapéu de couro estrelado' },
+        { id: 'skin-hacker', name: 'Lhama Hacker', price: 280, icon: '💻', desc: 'Visor verde matrix' },
+        { id: 'skin-astro', name: 'Lhama Astronauta', price: 350, icon: '🚀', desc: 'Capacete espacial lunar' }
+      ],
+      titles: [
+        { id: 'Novato da Lhama', name: 'Novato da Lhama', price: 0, icon: '🌱', desc: 'Título inicial' },
+        { id: 'Mão Leve', name: 'Mão Leve', price: 100, icon: '🃏', desc: 'Especialista em zerar a mão' },
+        { id: 'Rei do Blefe', name: 'Rei do Blefe', price: 160, icon: '🎭', desc: 'Sai da rodada na hora certa' },
+        { id: 'Mestre do 40', name: 'Mestre do 40', price: 220, icon: '🔥', desc: 'Terror das mesas ranqueadas' },
+        { id: 'Lenda dos Andes', name: 'Lenda dos Andes', price: 320, icon: '👑', desc: 'Status máximo do jogo' }
+      ]
+    };
+
+    const ACHIEVEMENTS_DEF = [
+      { id: 'first_win', name: 'Primeira Vitória', desc: 'Vença 1 partida completa.', reward: 50, check: s => s.wins >= 1 },
+      { id: 'knockout_3', name: 'Mão Limpa', desc: 'Bata (zere a mão) 3 vezes.', reward: 75, check: s => s.knockouts >= 3 },
+      { id: 'streak_3', name: 'Imparável', desc: 'Vença 3 partidas seguidas.', reward: 120, check: s => s.bestStreak >= 3 },
+      { id: 'zero_chip_win', name: 'Intocável!', desc: 'Vença uma partida com 0 pontos.', reward: 200, check: s => s.zeroPointWins >= 1 },
+      { id: 'veteran_10', name: 'Viciado em Lhama', desc: 'Jogue 10 partidas completas.', reward: 100, check: s => s.played >= 10 }
+    ];
+
+    const SVG_AVATARS = [
+      { id: 'llama-fiesta', svg: `<svg viewBox="0 0 100 100" class="w-full h-full"><rect width="100" height="100" fill="#e6007e"/><path d="M35 38 L30 14 L44 31 Z" fill="#fff"/><path d="M65 38 L70 14 L56 31 Z" fill="#fff"/><circle cx="50" cy="58" r="27" fill="#fff"/><rect x="33" y="47" width="34" height="10" rx="5" fill="#009fe3"/><ellipse cx="50" cy="65" rx="9" ry="6" fill="#fbcfe8"/><circle cx="47" cy="64" r="1.5" fill="#18181b"/><circle cx="53" cy="64" r="1.5" fill="#18181b"/><path d="M32 33 Q50 21 68 33" stroke="#ffcc00" stroke-width="6" fill="none"/></svg>` },
+      { id: 'llama-green', svg: `<svg viewBox="0 0 100 100" class="w-full h-full"><rect width="100" height="100" fill="#3aaa35"/><path d="M35 38 L30 14 L44 31 Z" fill="#fef3c7"/><path d="M65 38 L70 14 L56 31 Z" fill="#fef3c7"/><circle cx="50" cy="58" r="27" fill="#fef3c7"/><circle cx="41" cy="52" r="4" fill="#18181b"/><circle cx="59" cy="52" r="4" fill="#18181b"/><ellipse cx="50" cy="65" rx="9" ry="6" fill="#fde68a"/><circle cx="47" cy="64" r="1.5" fill="#18181b"/><circle cx="53" cy="64" r="1.5" fill="#18181b"/></svg>` },
+      { id: 'llama-blue', svg: `<svg viewBox="0 0 100 100" class="w-full h-full"><rect width="100" height="100" fill="#009fe3"/><path d="M35 38 L30 14 L44 31 Z" fill="#fff"/><path d="M65 38 L70 14 L56 31 Z" fill="#fff"/><circle cx="50" cy="58" r="27" fill="#fff"/><rect x="32" y="47" width="36" height="10" rx="4" fill="#e30613"/><ellipse cx="50" cy="65" rx="9" ry="6" fill="#e0f2fe"/><path d="M44 72 Q50 77 56 72" stroke="#18181b" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>` },
+      { id: 'llama-gold', svg: `<svg viewBox="0 0 100 100" class="w-full h-full"><rect width="100" height="100" fill="#f39200"/><path d="M35 38 L30 14 L44 31 Z" fill="#fff"/><path d="M65 38 L70 14 L56 31 Z" fill="#fff"/><circle cx="50" cy="58" r="27" fill="#fff"/><polygon points="36,32 50,18 64,32" fill="#662483"/><circle cx="41" cy="53" r="4" fill="#18181b"/><circle cx="59" cy="53" r="4" fill="#18181b"/><ellipse cx="50" cy="65" rx="9" ry="6" fill="#fed7aa"/></svg>` },
+      { id: 'llama-purple', svg: `<svg viewBox="0 0 100 100" class="w-full h-full"><rect width="100" height="100" fill="#662483"/><path d="M35 38 L30 14 L44 31 Z" fill="#f8fafc"/><path d="M65 38 L70 14 L56 31 Z" fill="#f8fafc"/><circle cx="50" cy="58" r="27" fill="#f8fafc"/><rect x="33" y="47" width="34" height="10" rx="5" fill="#ffcc00"/><ellipse cx="50" cy="65" rx="9" ry="6" fill="#f3e8ff"/></svg>` }
+    ];
+
+    let userProfile = {
+      name: '',
+      avatarType: 'svg',
+      avatarValue: SVG_AVATARS[0].svg,
+      coins: 150,
+      theme: 'classico-oficial',
+      easyRead: false,
+      visualAid: true,
+      equippedBack: 'back-style-oficial',
+      equippedSkin: 'skin-chullo',
+      equippedTitle: 'Novato da Lhama',
+      unlockedItems: ['back-style-oficial', 'skin-chullo', 'Novato da Lhama'],
+      stats: { played: 0, wins: 0, streak: 0, bestStreak: 0, knockouts: 0, zeroPointWins: 0 },
+      claimedAchievements: []
+    };
+
+    let cameraStream = null;
+    let tempAvatarType = 'svg';
+    let tempAvatarValue = SVG_AVATARS[0].svg;
+
+    function loadProfile() {
+      const saved = localStorage.getItem('lhama_oficial_profile_v3');
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          userProfile = {
+            ...userProfile,
+            ...parsed,
+            stats: { ...userProfile.stats, ...(parsed.stats || {}) }
+          };
+          applyTheme(userProfile.theme, false);
+          if (userProfile.easyRead) document.body.classList.add('easy-read-mode');
+          document.getElementById('toggle-visual-aid').checked = userProfile.visualAid;
+          updateHeaderUI();
+          return true;
+        } catch (e) { console.error(e); }
+      }
+      return false;
+    }
+
+    function persistProfile() {
+      localStorage.setItem('lhama_oficial_profile_v3', JSON.stringify(userProfile));
+      updateHeaderUI();
+    }
+
+    function updateHeaderUI() {
+      document.getElementById('header-name').textContent = userProfile.name || 'Jogador';
+      document.getElementById('header-title').textContent = userProfile.equippedTitle || 'Novato da Lhama';
+      document.getElementById('header-coins').textContent = userProfile.coins;
+      document.getElementById('header-avatar').innerHTML = renderAvatarHTML(userProfile.avatarType, userProfile.avatarValue);
+      const deckInner = document.getElementById('deck-back-inner');
+      if (deckInner) {
+        deckInner.className = `official-card-back-inner ${userProfile.equippedBack}`;
+      }
+    }
+
+    function renderAvatarHTML(avatarType, avatarValue) {
+      if (avatarType === 'img') {
+        return `<img src="${avatarValue}" alt="Avatar" class="w-full h-full object-cover" />`;
+      }
+      return avatarValue || SVG_AVATARS[0].svg;
+    }
+
+    /* ==================== ACESSIBILIDADE & MODO LEITURA FÁCIL ==================== */
+    function toggleEasyRead() {
+      userProfile.easyRead = !userProfile.easyRead;
+      document.body.classList.toggle('easy-read-mode', userProfile.easyRead);
+      persistProfile();
+      SoundFX.play('card');
+      showToast(userProfile.easyRead ? "👁️ Modo Leitura Fácil ATIVADO (Alto Contraste)" : "👁️ Modo Visual Padrão", "info");
+    }
+
+    function toggleVisualAid() {
+      userProfile.visualAid = document.getElementById('toggle-visual-aid').checked;
+      persistProfile();
+      if (gameState) renderGameTable();
+    }
+
+    /* ==================== GUIA RÁPIDO ILUSTRADO (4 SLIDES) ==================== */
+    const GUIDE_SLIDES = [
+      {
+        emoji: '🎯',
+        title: '1. Fuja dos Pontos!',
+        text: 'Seu objetivo é ter MENOS pontos que os outros. Quando alguém chega a 40 pontos (ou 25 no Turbo), o jogo acaba e vence quem tiver menos!'
+      },
+      {
+        emoji: '🃏',
+        title: '2. Jogue Igual ou +1',
+        text: 'Na sua vez, jogue uma carta de valor IGUAL ao da mesa ou UM NÚMERO ACIMA. Depois do 6 vem a Lhama (🦙), e depois da Lhama volta para o 1!'
+      },
+      {
+        emoji: '🏳️',
+        title: '3. Comprar ou Sair da Rodada',
+        text: 'Não tem carta para jogar? Você pode COMPRAR 1 carta do monte ou SAIR DA RODADA para travar seus pontos e não correr risco.'
+      },
+      {
+        emoji: '✨',
+        title: '4. Cartas Repetidas Valem 0!',
+        text: 'No fim da rodada, cartas repetidas NÃO somam! Três cartas "5" valem apenas 5 pontos. Cada Lhama vale 10 pontos. Zere a mão para devolver 1 ficha!'
+      }
+    ];
+    let currentGuideSlide = 0;
+
+    function openQuickGuide() {
+      currentGuideSlide = 0;
+      renderGuideSlide();
+      toggleModal('modal-quick-guide', true);
+    }
+
+    function changeGuideSlide(delta) {
+      currentGuideSlide = (currentGuideSlide + delta + GUIDE_SLIDES.length) % GUIDE_SLIDES.length;
+      renderGuideSlide();
+      SoundFX.play('card');
+    }
+
+    function renderGuideSlide() {
+      const s = GUIDE_SLIDES[currentGuideSlide];
+      document.getElementById('guide-slide-content').innerHTML = `
+        <div class="text-5xl">${s.emoji}</div>
+        <h3 class="text-xl font-bold font-display text-[#ffcc00]">${s.title}</h3>
+        <p class="text-xs sm:text-sm font-bold text-white leading-relaxed">${s.text}</p>
+      `;
+      document.getElementById('guide-dots').innerHTML = GUIDE_SLIDES.map((_, i) => `
+        <span class="w-2.5 h-2.5 rounded-full ${i === currentGuideSlide ? 'bg-[#ffcc00]' : 'bg-white/25'}"></span>
+      `).join('');
+    }
+
+    /* ==================== LOJINHA & CONQUISTAS ==================== */
+    let currentShopCategory = 'backs';
+
+    function openShopModal(tab = 'backs') {
+      document.getElementById('shop-coins-display').textContent = userProfile.coins;
+      renderShopTab(tab);
+      toggleModal('modal-shop', true);
+    }
+
+    function renderShopTab(category) {
+      currentShopCategory = category;
+      ['backs', 'skins', 'titles'].forEach(t => {
+        const btn = document.getElementById(`shop-tab-${t}`);
+        if (t === category) {
+          btn.className = 'py-2 rounded-xl text-xs font-extrabold bg-[#ffcc00] text-slate-950';
+        } else {
+          btn.className = 'py-2 rounded-xl text-xs font-extrabold text-white';
+        }
+      });
+
+      const items = SHOP_CATALOG[category];
+      const equippedId = category === 'backs'
+        ? userProfile.equippedBack
+        : (category === 'skins' ? userProfile.equippedSkin : userProfile.equippedTitle);
+
+      document.getElementById('shop-items-grid').innerHTML = items.map(item => {
+        const unlocked = userProfile.unlockedItems.includes(item.id);
+        const equipped = equippedId === item.id;
+        return `
+          <div class="bg-black/45 p-3 rounded-2xl border-2 ${equipped ? 'border-[#4ade80]' : 'border-white/20'} flex flex-col justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <span class="text-3xl">${item.icon}</span>
+              <div>
+                <div class="font-extrabold text-sm text-white">${item.name}</div>
+                <div class="text-[11px] text-[var(--text-muted)] leading-tight">${item.desc}</div>
+              </div>
+            </div>
+            ${equipped
+              ? `<button disabled class="w-full py-2 rounded-xl bg-[#3aaa35] text-white text-xs font-black">✅ EQUIPADO</button>`
+              : unlocked
+                ? `<button onclick="equipShopItem('${category}', '${item.id}')" class="w-full py-2 rounded-xl bg-[#009fe3] text-white text-xs font-black active:scale-95">EQUIPAR</button>`
+                : `<button onclick="buyShopItem('${category}', '${item.id}', ${item.price})" class="w-full py-2 rounded-xl bg-[#ffcc00] text-slate-950 text-xs font-black active:scale-95">🪙 ${item.price} — COMPRAR</button>`
+            }
+          </div>
+        `;
+      }).join('');
+    }
+
+    function buyShopItem(category, id, price) {
+      if (userProfile.coins < price) {
+        SoundFX.play('buzz');
+        showToast("Moedas insuficientes! Jogue partidas para ganhar mais 🪙", "error");
+        return;
+      }
+      userProfile.coins -= price;
+      userProfile.unlockedItems.push(id);
+      equipShopItem(category, id, false);
+      document.getElementById('shop-coins-display').textContent = userProfile.coins;
+      SoundFX.play('win');
+      showToast("Item desbloqueado e equipado! 🎉", "success");
+    }
+
+    function equipShopItem(category, id, playSound = true) {
+      if (category === 'backs') userProfile.equippedBack = id;
+      else if (category === 'skins') userProfile.equippedSkin = id;
+      else if (category === 'titles') userProfile.equippedTitle = id;
+      persistProfile();
+      renderShopTab(category);
+      if (gameState) renderGameTable();
+      if (playSound) SoundFX.play('card');
+    }
+
+    function openStatsModal() {
+      const s = userProfile.stats;
+      document.getElementById('stat-played').textContent = s.played;
+      document.getElementById('stat-wins').textContent = s.wins;
+      document.getElementById('stat-streak').textContent = s.bestStreak;
+      document.getElementById('stat-knockouts').textContent = s.knockouts;
+
+      document.getElementById('achievements-list').innerHTML = ACHIEVEMENTS_DEF.map(ach => {
+        const done = ach.check(s);
+        return `
+          <div class="p-3 rounded-2xl border-2 ${done ? 'bg-[#3aaa35]/25 border-[#4ade80]' : 'bg-black/40 border-white/15 opacity-70'} flex items-center justify-between gap-2">
+            <div>
+              <div class="font-extrabold text-sm flex items-center gap-1.5">
+                <span>${done ? '🏅' : '🔒'}</span>
+                <span>${ach.name}</span>
+              </div>
+              <div class="text-xs text-[var(--text-muted)]">${ach.desc}</div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-black/50 text-[#ffcc00] font-display font-bold text-xs shrink-0">
+              +${ach.reward} 🪙
+            </span>
+          </div>
+        `;
+      }).join('');
+
+      toggleModal('modal-stats', true);
+    }
+
+    function evaluateAchievements() {
+      let bonusCoins = 0;
+      ACHIEVEMENTS_DEF.forEach(ach => {
+        if (!userProfile.claimedAchievements.includes(ach.id) && ach.check(userProfile.stats)) {
+          userProfile.claimedAchievements.push(ach.id);
+          bonusCoins += ach.reward;
+          showToast(`🏅 Conquista Desbloqueada: ${ach.name} (+${ach.reward} 🪙)!`, 'success');
+        }
+      });
+      if (bonusCoins > 0) {
+        userProfile.coins += bonusCoins;
+        persistProfile();
+      }
+    }
+
+    /* ==================== PERFIL & CÂMERA/GALERIA ==================== */
+    function openProfileModal() {
+      tempAvatarType = userProfile.avatarType;
+      tempAvatarValue = userProfile.avatarValue;
+      document.getElementById('profile-name-input').value = userProfile.name || '';
+      document.getElementById('profile-avatar-preview').innerHTML = renderAvatarHTML(tempAvatarType, tempAvatarValue);
+
+      const grid = document.getElementById('svg-avatar-grid');
+      grid.innerHTML = SVG_AVATARS.map((av, idx) => `
+        <button type="button" onclick="selectSvgAvatar(${idx})" class="w-12 h-12 rounded-full overflow-hidden border-2 border-white/40 hover:border-[#ffcc00] transition active:scale-90 mx-auto">
+          ${av.svg}
+        </button>
+      `).join('');
+
+      toggleModal('modal-profile', true);
+    }
+
+    function selectSvgAvatar(idx) {
+      closeCameraCapture();
+      tempAvatarType = 'svg';
+      tempAvatarValue = SVG_AVATARS[idx].svg;
+      document.getElementById('profile-avatar-preview').innerHTML = tempAvatarValue;
+      SoundFX.play('card');
+    }
+
+    async function openCameraCapture() {
+      const box = document.getElementById('camera-box');
+      const video = document.getElementById('camera-video');
+      try {
+        cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 320, height: 320 } });
+        video.srcObject = cameraStream;
+        box.classList.remove('hidden');
+        box.classList.add('flex');
+      } catch (err) {
+        showToast("📷 Câmera indisponível. Escolha da Galeria ou um Avatar!", "error");
+      }
+    }
+
+    function snapCameraPhoto() {
+      const video = document.getElementById('camera-video');
+      const canvas = document.getElementById('avatar-crop-canvas');
+      const ctx = canvas.getContext('2d');
+      const size = Math.min(video.videoWidth, video.videoHeight);
+      const sx = (video.videoWidth - size) / 2;
+      const sy = (video.videoHeight - size) / 2;
+      ctx.drawImage(video, sx, sy, size, size, 0, 0, 160, 160);
+      tempAvatarType = 'img';
+      tempAvatarValue = canvas.toDataURL('image/jpeg', 0.8);
+      document.getElementById('profile-avatar-preview').innerHTML = renderAvatarHTML(tempAvatarType, tempAvatarValue);
+      closeCameraCapture();
+      SoundFX.play('card');
+    }
+
+    function closeCameraCapture() {
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(t => t.stop());
+        cameraStream = null;
+      }
+      const box = document.getElementById('camera-box');
+      box.classList.add('hidden');
+      box.classList.remove('flex');
+    }
+
+    function handleGalleryUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.getElementById('avatar-crop-canvas');
+          const ctx = canvas.getContext('2d');
+          const size = Math.min(img.width, img.height);
+          const sx = (img.width - size) / 2;
+          const sy = (img.height - size) / 2;
+          ctx.drawImage(img, sx, sy, size, size, 0, 0, 160, 160);
+          tempAvatarType = 'img';
+          tempAvatarValue = canvas.toDataURL('image/jpeg', 0.8);
+          document.getElementById('profile-avatar-preview').innerHTML = renderAvatarHTML(tempAvatarType, tempAvatarValue);
+          SoundFX.play('card');
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function saveProfile() {
+      const rawName = document.getElementById('profile-name-input').value.trim();
+      userProfile.name = rawName || 'Lhama_' + Math.floor(100 + Math.random() * 899);
+      userProfile.avatarType = tempAvatarType;
+      userProfile.avatarValue = tempAvatarValue;
+      closeCameraCapture();
+      persistProfile();
+      toggleModal('modal-profile', false);
+      showToast(`Bem-vindo(a), ${userProfile.name}! 🦙`, 'success');
+      SoundFX.play('win');
+    }
+
+    /* ============================================================================
+       4. TEMAS VISUAIS & REGRAS DA CASA
+    ============================================================================ */
+    const THEMES = [
+      { id: 'classico-oficial', name: 'Clássico Oficial' },
+      { id: 'noite-andina', name: 'Noite Andina' },
+      { id: 'poncho-sol', name: 'Poncho Sol' }
+    ];
+
+    function applyTheme(themeId, save = true) {
+      document.body.setAttribute('data-theme', themeId);
+      const found = THEMES.find(t => t.id === themeId) || THEMES[0];
+      userProfile.theme = found.id;
+      if (save) persistProfile();
+    }
+
+    function cycleTheme() {
+      const idx = THEMES.findIndex(t => t.id === userProfile.theme);
+      const next = THEMES[(idx + 1) % THEMES.length];
+      applyTheme(next.id, true);
+      SoundFX.play('card');
+      showToast(`Mesa: ${next.name} 🎨`, 'info');
+    }
+
+    let houseRules = {
+      turbo25: false,
+      doubleDrop: false,
+      hatSwap: false
+    };
+
+    function toggleHouseRule(ruleKey) {
+      houseRules[ruleKey] = !houseRules[ruleKey];
+      const active = houseRules[ruleKey];
+      const btn = document.getElementById(`rule-btn-${ruleKey}`);
+      const badge = document.getElementById(`rule-badge-${ruleKey}`);
+      btn.classList.toggle('border-[#ffcc00]', active);
+      btn.classList.toggle('bg-[#ffcc00]/20', active);
+      btn.classList.toggle('border-transparent', !active);
+      badge.textContent = active ? 'ON' : 'OFF';
+      badge.className = `text-[10px] font-black px-2 py-0.5 rounded-full ${active ? 'bg-[#3aaa35] text-white' : 'bg-black/40 text-white/70'}`;
+      SoundFX.play('card');
+    }
+
+    /* ============================================================================
+       5. CONFIGURAÇÕES DO LOBBY SOLO & PASSA E JOGA
+    ============================================================================ */
+    let selectedBotCount = 2;
+    let selectedDifficulty = 'medium';
+
+    function selectBotCount(count) {
+      selectedBotCount = count;
+      document.querySelectorAll('.bot-count-btn').forEach(btn => {
+        const active = Number(btn.dataset.bots) === count;
+        btn.classList.toggle('border-[#ffcc00]', active);
+        btn.classList.toggle('bg-white/15', active);
+        btn.classList.toggle('border-transparent', !active);
+      });
+      SoundFX.play('card');
+    }
+
+    function selectDifficulty(diff) {
+      selectedDifficulty = diff;
+      document.querySelectorAll('.diff-btn').forEach(btn => {
+        const active = btn.dataset.diff === diff;
+        btn.classList.toggle('border-[#009fe3]', active);
+        btn.classList.toggle('bg-white/15', active);
+        btn.classList.toggle('border-transparent', !active);
+      });
+      SoundFX.play('card');
+    }
+
+    /* PASSA E JOGA SETUP */
+    let passPlayerCount = 2;
+    let passActiveViewerIdx = 0;
+
+    function openPassAndPlaySetup() {
+      setPassCount(2);
+      toggleModal('modal-pass-setup', true);
+    }
+
+    function setPassCount(count) {
+      passPlayerCount = count;
+      document.querySelectorAll('.pcount-btn').forEach(btn => {
+        const active = Number(btn.dataset.pcount) === count;
+        btn.classList.toggle('border-[#4ade80]', active);
+        btn.classList.toggle('bg-white/15', active);
+        btn.classList.toggle('border-transparent', !active);
+      });
+      const container = document.getElementById('pass-players-inputs');
+      const defaultNames = [userProfile.name || 'Jogador 1', 'Jogador 2', 'Jogador 3', 'Jogador 4'];
+      container.innerHTML = Array.from({ length: count }).map((_, i) => `
+        <div class="flex items-center gap-2 bg-black/40 p-2 rounded-2xl border border-white/15">
+          <div class="w-9 h-9 rounded-full overflow-hidden shrink-0 border-2 border-[#ffcc00]">
+            ${i === 0 ? renderAvatarHTML(userProfile.avatarType, userProfile.avatarValue) : SVG_AVATARS[i % SVG_AVATARS.length].svg}
+          </div>
+          <input id="pass-name-${i}" type="text" maxlength="15" value="${defaultNames[i]}" class="w-full bg-transparent font-extrabold text-sm text-white outline-none" />
+        </div>
+      `).join('');
+    }
+
+    function startPassAndPlayGame() {
+      const players = [];
+      for (let i = 0; i < passPlayerCount; i++) {
+        const nameVal = document.getElementById(`pass-name-${i}`).value.trim() || `Jogador ${i + 1}`;
+        players.push({
+          id: 'pass-' + i,
+          peerId: null,
+          name: nameVal,
+          title: i === 0 ? userProfile.equippedTitle : 'Mesa Local',
+          avatarType: i === 0 ? userProfile.avatarType : 'svg',
+          avatarValue: i === 0 ? userProfile.avatarValue : SVG_AVATARS[i % SVG_AVATARS.length].svg,
+          isBot: false,
+          hand: [],
+          outOfRound: false,
+          blackTokens: 0,
+          whiteTokens: 0
+        });
+      }
+
+      gameState = {
+        mode: 'pass-and-play',
+        difficulty: 'medium',
+        houseRules: { ...houseRules },
+        targetPoints: houseRules.turbo25 ? 25 : 40,
+        modeLabel: 'Passa e Joga 📱',
+        round: 1,
+        players,
+        deck: [],
+        discardHistory: [],
+        discardTop: 1,
+        turnIndex: 0,
+        roundOver: false,
+        matchOver: false
+      };
+
+      passActiveViewerIdx = 0;
+      hintUsedFreeThisMatch = false;
+      toggleModal('modal-pass-setup', false);
+      switchScreen('screen-game');
+      setupNewRound(0);
+    }
+
+    function showPassPrivacyScreen(nextPlayerIdx) {
+      passActiveViewerIdx = nextPlayerIdx;
+      document.getElementById('pass-next-player-name').textContent = gameState.players[nextPlayerIdx].name;
+      toggleModal('modal-pass-privacy', true);
+    }
+
+    function revealPassAndPlayTurn() {
+      toggleModal('modal-pass-privacy', false);
+      renderGameTable();
+    }
+
+    /* ============================================================================
+       6. ARTE OFICIAL DAS CARTAS & SKINS DA LHAMA
+    ============================================================================ */
+    const OFFICIAL_CARDS = {
+      1: { num: '1', bg: '#009fe3', bg2: '#005f8a', hat: '#ffcc00', scarf: '#3aaa35' },
+      2: { num: '2', bg: '#3aaa35', bg2: '#1d6b20', hat: '#e6007e', scarf: '#009fe3' },
+      3: { num: '3', bg: '#ffcc00', bg2: '#d99300', hat: '#009fe3', scarf: '#e30613' },
+      4: { num: '4', bg: '#f39200', bg2: '#b45309', hat: '#3aaa35', scarf: '#662483' },
+      5: { num: '5', bg: '#e30613', bg2: '#7f0d18', hat: '#ffcc00', scarf: '#009fe3' },
+      6: { num: '6', bg: '#662483', bg2: '#3b0764', hat: '#f39200', scarf: '#ffcc00' },
+      7: { num: '🦙', bg: '#e6007e', bg2: '#8a0050', hat: '#ffcc00', scarf: '#3aaa35', isLlama: true }
+    };
+
+    function getCartoonLlamaSVG(val) {
+      const c = OFFICIAL_CARDS[val];
+      const skin = userProfile.equippedSkin || 'skin-chullo';
+      // Chapéu / óculos por skin — coordenadas do novo desenho (viewBox 0 0 100 110)
+      let accessorySVG = `<path d="M28 42 Q50 24 72 42 L66 34 Q50 20 34 34 Z" fill="#ffcc00" stroke="#18181b" stroke-width="2.2"/><circle cx="50" cy="30" r="4.5" fill="#009fe3" stroke="#18181b" stroke-width="1.8"/>`;
+      let glassesSVG = `<circle cx="41" cy="52" r="3.4" fill="#18181b"/><circle cx="59" cy="52" r="3.4" fill="#18181b"/><circle cx="42.2" cy="50.8" r="1.1" fill="#fff"/><circle cx="60.2" cy="50.8" r="1.1" fill="#fff"/>`;
+      if (skin === 'skin-juliete') {
+        glassesSVG = `<polygon points="30,48 48,50 46,58 31,56" fill="#00f5d4" stroke="#18181b" stroke-width="2"/><polygon points="70,48 52,50 54,58 69,56" fill="#00f5d4" stroke="#18181b" stroke-width="2"/>`;
+      } else if (skin === 'skin-cangaceira') {
+        accessorySVG = `<path d="M20 41 Q50 26 80 41 L71 31 Q50 19 29 31 Z" fill="#b45309" stroke="#18181b" stroke-width="2.2"/><circle cx="50" cy="33" r="3" fill="#ffcc00"/>`;
+      } else if (skin === 'skin-hacker') {
+        glassesSVG = `<rect x="30" y="46" width="40" height="11" rx="3" fill="#052e16" stroke="#4ade80" stroke-width="2"/><text x="50" y="54" font-size="7" fill="#4ade80" text-anchor="middle" font-family="monospace">10110</text>`;
+      } else if (skin === 'skin-astro') {
+        accessorySVG = `<circle cx="50" cy="54" r="30" fill="rgba(186,230,253,0.25)" stroke="#ffffff" stroke-width="2.5"/>`;
+      }
+      const poncho = c.isLlama ? '#009fe3' : c.scarf;
+      return `
+        <svg viewBox="0 0 100 110" class="w-11 h-11 sm:w-14 sm:h-14 drop-shadow" role="img" aria-label="Lhama ${c.isLlama ? 'LHAMA' : c.num}">
+          <path d="M36 38 L30 12 L45 30 Z" fill="#ffffff" stroke="#18181b" stroke-width="2.5" stroke-linejoin="round"/>
+          <path d="M64 38 L70 12 L55 30 Z" fill="#ffffff" stroke="#18181b" stroke-width="2.5" stroke-linejoin="round"/>
+          <path d="M33 36 Q30 30 36 28 Q34 22 40 24" fill="#fff" stroke="#18181b" stroke-width="2" fill="none" stroke-linecap="round"/>
+          <path d="M67 36 Q70 30 64 28 Q66 22 60 24" fill="#fff" stroke="#18181b" stroke-width="2" fill="none" stroke-linecap="round"/>
+          <rect x="36" y="66" width="9" height="34" rx="4" fill="#ffffff" stroke="#18181b" stroke-width="2.5"/>
+          <rect x="55" y="66" width="9" height="34" rx="4" fill="#ffffff" stroke="#18181b" stroke-width="2.5"/>
+          <path d="M34 68 L30 102 L70 102 L66 68 Z" fill="${poncho}" stroke="#18181b" stroke-width="2.5"/>
+          <path d="M31 80 L69 80 L70 89 L30 89 Z" fill="#ffcc00"/>
+          <path d="M30 89 L70 89 L71 97 L29 97 Z" fill="#ffffff" opacity=".85"/>
+          <ellipse cx="50" cy="54" rx="22" ry="20" fill="#ffffff" stroke="#18181b" stroke-width="2.5"/>
+          ${accessorySVG}
+          ${glassesSVG}
+          <ellipse cx="50" cy="62" rx="8" ry="5.5" fill="#fbcfe8"/>
+          <ellipse cx="38" cy="58" rx="3.5" ry="2.5" fill="#fecdd3" opacity=".8"/>
+          <ellipse cx="62" cy="58" rx="3.5" ry="2.5" fill="#fecdd3" opacity=".8"/>
+          <path d="M46 63 Q50 67 54 63" stroke="#18181b" stroke-width="2" fill="none" stroke-linecap="round"/>
+        </svg>
+      `;
+    }
+
+    function renderOfficialCardHTML(val, options = {}) {
+      const c = OFFICIAL_CARDS[val];
+      const { playable = false, disabled = false, hint = false, onClick = '', size = 'hand' } = options;
+      const sizeClasses = size === 'top'
+        ? 'w-24 h-[8.5rem] sm:w-28 sm:h-40 card-drop-anim'
+        : 'w-16 h-24 sm:w-20 sm:h-28';
+
+      const cornerText = c.isLlama ? '🦙' : c.num;
+      const cornerSize = size === 'top' ? 'text-lg sm:text-xl' : 'text-sm sm:text-base';
+      const glowClass = playable
+        ? (userProfile.visualAid ? 'playable-glow' : 'pure-hover')
+        : (userProfile.visualAid && disabled ? 'disabled-card' : 'pure-hover');
+
+      const pts = c.isLlama ? 10 : c.num;
+      return `
+        <div ${onClick ? `onclick="${onClick}"` : ''}
+             class="official-card ${sizeClasses} ${glowClass} ${hint ? 'hint-highlight' : ''}">
+          <div class="official-card-inner" style="background: linear-gradient(165deg, ${c.bg} 0%, ${c.bg2 || c.bg} 100%);">
+            <span class="card-center-num">${c.isLlama ? '🦙' : c.num}</span>
+            <div class="flex justify-between items-start leading-none relative z-[2]">
+              <span class="card-num-outline ${cornerSize}">${cornerText}</span>
+              ${c.isLlama ? '<span class="text-[9px] font-black bg-white text-[#e6007e] px-1.5 py-0.5 rounded-full shadow">LHAMA</span>' : `<span class="text-[9px] font-black bg-black/35 text-white px-1.5 py-0.5 rounded-full">${pts} pt${pts > 1 ? 's' : ''}</span>`}
+            </div>
+            <div class="my-auto mx-auto flex items-center justify-center relative z-[1]">
+              ${getCartoonLlamaSVG(val)}
+            </div>
+            <div class="flex justify-between items-start leading-none rotate-180 relative z-[2]">
+              <span class="card-num-outline ${cornerSize}">${cornerText}</span>
+              <span class="text-[8px] font-black bg-white/90 text-slate-900 px-1 rounded">${c.isLlama ? '10 pts' : pts + ' pt' + (pts > 1 ? 's' : '')}</span>
+            </div>
+            <span class="card-penalty">${c.isLlama ? '🦙 10 pontos se sobrar' : 'Vale ' + pts + ' ponto' + (pts > 1 ? 's' : '')}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ============================================================================
+       7. MOTOR OFICIAL DE REGRAS + REGRAS DA CASA + TIMER P2P
+    ============================================================================ */
+    const BOT_PROFILES = [
+      { name: 'Cuzco Bot', avatarIdx: 1 },
+      { name: 'Alpaca Pop', avatarIdx: 2 },
+      { name: 'Inca Rei', avatarIdx: 3 }
+    ];
+
+    let gameState = null;
+    let botTurnTimer = null;
+    let p2pTurnInterval = null;
+    let p2pSecondsLeft = 30;
+    let hintUsedFreeThisMatch = false;
+    let currentHintCardVal = null;
+    let pendingChipReturnContext = null;
+    // Motor P2P: ids de ações já processadas (idempotência), e chaves para
+    // não reabrir o mesmo modal/resumo a cada STATE que chega.
+    let seenActionIds = new Set();
+    let lastHatSwapModalKey = '';
+    let lastChipModalKey = '';
+    let lastShownSummaryKey = '';
+
+    function createShuffledDeck() {
+      const deck = [];
+      for (let val = 1; val <= 7; val++) {
+        for (let c = 0; c < 8; c++) deck.push(val);
+      }
+      for (let i = deck.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [deck[i], deck[j]] = [deck[j], deck[i]];
+      }
+      return deck;
+    }
+
+    function isCardPlayable(cardVal, topVal) {
+      if (cardVal === topVal) return true;
+      const nextVal = topVal === 7 ? 1 : topVal + 1;
+      return cardVal === nextVal;
+    }
+
+    function calculateHandPenalty(hand) {
+      const unique = [...new Set(hand)];
+      return unique.reduce((sum, val) => sum + (val === 7 ? 10 : val), 0);
+    }
+
+    function getTotalPoints(player) {
+      return (player.blackTokens * 10) + player.whiteTokens;
+    }
+
+    function startSoloGame() {
+      const players = [
+        {
+          id: 'local',
+          peerId: null,
+          name: userProfile.name || 'Você',
+          title: userProfile.equippedTitle,
+          avatarType: userProfile.avatarType,
+          avatarValue: userProfile.avatarValue,
+          isBot: false,
+          hand: [],
+          outOfRound: false,
+          blackTokens: 0,
+          whiteTokens: 0
+        }
+      ];
+
+      for (let i = 0; i < selectedBotCount; i++) {
+        const bp = BOT_PROFILES[i];
+        players.push({
+          id: 'bot-' + i,
+          peerId: null,
+          name: bp.name,
+          title: 'Bot Oficial',
+          avatarType: 'svg',
+          avatarValue: SVG_AVATARS[bp.avatarIdx].svg,
+          isBot: true,
+          hand: [],
+          outOfRound: false,
+          blackTokens: 0,
+          whiteTokens: 0
+        });
+      }
+
+      const diffNames = { easy: 'Fácil', medium: 'Médio', hard: 'Difícil' };
+      gameState = {
+        mode: 'solo',
+        difficulty: selectedDifficulty,
+        houseRules: { ...houseRules },
+        targetPoints: houseRules.turbo25 ? 25 : 40,
+        modeLabel: `Solo • ${diffNames[selectedDifficulty]}`,
+        round: 1,
+        players,
+        deck: [],
+        discardHistory: [],
+        discardTop: 1,
+        turnIndex: 0,
+        roundOver: false,
+        matchOver: false
+      };
+
+      hintUsedFreeThisMatch = false;
+      switchScreen('screen-game');
+      setupNewRound(0);
+    }
+
+    // Distribui uma rodada num estado (puro: sem broadcast/render/timer).
+    // Usado pelo anfitrião ANTES do net.startMatch(), para o STATE inicial
+    // já sair com as mãos distribuídas.
+    function dealNewRound(state, startingPlayerIdx) {
+      const deck = createShuffledDeck();
+      state.players.forEach(p => {
+        p.hand = deck.splice(0, 6).sort((a, b) => a - b);
+        p.outOfRound = false;
+      });
+      state.deck = deck;
+      state.discardTop = deck.pop();
+      state.discardHistory = [state.discardTop];
+      state.turnIndex = startingPlayerIdx % state.players.length;
+      state.roundOver = false;
+      state.pendingHatSwap = null;
+      state.pendingChipReturn = null;
+      state.lastSummary = null;
+    }
+
+    function setupNewRound(startingPlayerIdx) {
+      clearTimeout(botTurnTimer);
+      clearInterval(p2pTurnInterval);
+      dealNewRound(gameState, startingPlayerIdx);
+      currentHintCardVal = null;
+      hideHintBanner();
+
+      if (gameState.mode === 'pass-and-play') {
+        passActiveViewerIdx = gameState.turnIndex;
+        showPassPrivacyScreen(gameState.turnIndex);
+      }
+
+      broadcastGameState();
+      renderGameTable();
+      startTurnTimerIfNeeded();
+      scheduleBotIfNeeded();
+    }
+
+    function activePlayersCount() {
+      return gameState.players.filter(p => !p.outOfRound).length;
+    }
+
+    function advanceTurn() {
+      if (gameState.roundOver) return;
+      const total = gameState.players.length;
+      for (let step = 1; step <= total; step++) {
+        const nextIdx = (gameState.turnIndex + step) % total;
+        if (!gameState.players[nextIdx].outOfRound) {
+          gameState.turnIndex = nextIdx;
+          break;
+        }
+      }
+      currentHintCardVal = null;
+      hideHintBanner();
+
+      if (gameState.mode === 'pass-and-play') {
+        showPassPrivacyScreen(gameState.turnIndex);
+      }
+
+      broadcastGameState();
+      renderGameTable();
+      startTurnTimerIfNeeded();
+      scheduleBotIfNeeded();
+    }
+
+    /* TIMER DE TURNO P2P (30s) */
+    function startTurnTimerIfNeeded() {
+      clearInterval(p2pTurnInterval);
+      const badge = document.getElementById('turn-timer-badge');
+      if (!gameState || !gameState.p2pTurnTimer || gameState.roundOver) {
+        badge.classList.add('hidden');
+        return;
+      }
+      p2pSecondsLeft = 30;
+      badge.textContent = `⏱️ ${p2pSecondsLeft}s`;
+      badge.classList.remove('hidden');
+
+      p2pTurnInterval = setInterval(() => {
+        p2pSecondsLeft--;
+        badge.textContent = `⏱️ ${p2pSecondsLeft}s`;
+        if (p2pSecondsLeft <= 0) {
+          clearInterval(p2pTurnInterval);
+          // Só o anfitrião executa o timeout; no cliente o timer é visual.
+          if (net && net.isHost() && gameState.mode === 'p2p-host' && !gameState.roundOver) {
+            showToast(`⏱️ Tempo esgotado para ${gameState.players[gameState.turnIndex].name}!`, 'info');
+            executeQuitRound(gameState.turnIndex);
+          }
+        }
+      }, 1000);
+    }
+
+    /* ==================== AÇÕES OFICIAIS + VARIANTES DA CASA ==================== */
+    function executePlayCard(playerIdx, cardIndex, doubleDrop = false) {
+      if (gameState.roundOver || gameState.turnIndex !== playerIdx) return;
+      const player = gameState.players[playerIdx];
+      const cardVal = player.hand[cardIndex];
+      const prevTop = gameState.discardTop;
+      if (!isCardPlayable(cardVal, prevTop)) return;
+
+      player.hand.splice(cardIndex, 1);
+      gameState.discardTop = cardVal;
+      gameState.discardHistory.push(cardVal);
+
+      // Regra da Casa: Dupla Queda (baixa 2 cartas iguais juntas)
+      if (doubleDrop && gameState.houseRules && gameState.houseRules.doubleDrop) {
+        const secondIdx = player.hand.indexOf(cardVal);
+        if (secondIdx >= 0) {
+          player.hand.splice(secondIdx, 1);
+          gameState.discardHistory.push(cardVal);
+          showToast(`👯 Dupla Queda de ${cardVal === 7 ? '🦙' : cardVal}!`, 'success');
+        }
+      }
+
+      SoundFX.play(cardVal === 7 ? 'llama' : 'card');
+
+      // Verifica se bateu (zerou a mão)
+      if (player.hand.length === 0) {
+        if (playerIdx === getLocalPlayerIndex()) {
+          userProfile.stats.knockouts += 1;
+          persistProfile();
+        }
+        triggerRoundEnd(playerIdx);
+        return;
+      }
+
+      // Regra da Casa: Troca de Chapéu (Lhama sobre Lhama)
+      if (cardVal === 7 && prevTop === 7 && gameState.houseRules && gameState.houseRules.hatSwap) {
+        const eligibleOpponents = gameState.players
+          .map((p, i) => ({ p, i }))
+          .filter(x => x.i !== playerIdx && !x.p.outOfRound && x.p.hand.length > 0);
+
+        if (eligibleOpponents.length > 0) {
+          if (gameState.mode === 'p2p-host' || gameState.mode === 'p2p-client') {
+            // No P2P o anfitrião NÃO troca sozinho: registra a pendência no
+            // estado e publica — quem jogou a Lhama escolhe o alvo (local
+            // ou remoto, no modal que já existe). O turno só avança depois
+            // da escolha (confirmHatSwap -> sendProgress 'hat-swap').
+            if (player.isBot) {
+              eligibleOpponents.sort((a, b) => a.p.hand.length - b.p.hand.length);
+              performRandomCardSwap(playerIdx, eligibleOpponents[0].i);
+            } else {
+              gameState.pendingHatSwap = { playerIdx };
+              publishP2PState();
+              syncPendingModals();
+              return;
+            }
+          } else if (playerIdx === getLocalPlayerIndex() && !player.isBot) {
+            openHatSwapModal(playerIdx, eligibleOpponents);
+            return;
+          } else {
+            // Bot escolhe o oponente com menos cartas
+            eligibleOpponents.sort((a, b) => a.p.hand.length - b.p.hand.length);
+            performRandomCardSwap(playerIdx, eligibleOpponents[0].i);
+          }
+        }
+      }
+
+      advanceTurn();
+    }
+
+    function openHatSwapModal(playerIdx, targets) {
+      const container = document.getElementById('hat-swap-targets');
+      container.innerHTML = targets.map(t => `
+        <button onclick="confirmHatSwap(${playerIdx}, ${t.i})" class="p-3 rounded-2xl bg-white/10 hover:bg-white/20 border-2 border-[#ffcc00] flex items-center justify-between font-extrabold text-sm active:scale-95">
+          <span>${t.p.name}</span>
+          <span class="text-xs bg-black/50 px-2 py-0.5 rounded-full">🃏 ${t.p.hand.length} cartas</span>
+        </button>
+      `).join('');
+      toggleModal('modal-hat-swap', true);
+    }
+
+    function confirmHatSwap(playerIdx, targetIdx) {
+      toggleModal('modal-hat-swap', false);
+      if (gameState.mode === 'p2p-host' || gameState.mode === 'p2p-client') {
+        // Vai pelo motor — o anfitrião valida a pendência e executa a troca.
+        // Vale também para o anfitrião local (sendProgress dele cai no mesmo
+        // evento local do motor).
+        sendP2PProgress({ action: 'hat-swap', targetIdx });
+      } else {
+        performRandomCardSwap(playerIdx, targetIdx);
+        advanceTurn();
+      }
+    }
+
+    function performRandomCardSwap(pIdxA, pIdxB) {
+      const pA = gameState.players[pIdxA];
+      const pB = gameState.players[pIdxB];
+      if (!pA || !pB || pA.hand.length === 0 || pB.hand.length === 0) return;
+
+      const rA = Math.floor(Math.random() * pA.hand.length);
+      const rB = Math.floor(Math.random() * pB.hand.length);
+      const temp = pA.hand[rA];
+      pA.hand[rA] = pB.hand[rB];
+      pB.hand[rB] = temp;
+      pA.hand.sort((a, b) => a - b);
+      pB.hand.sort((a, b) => a - b);
+
+      SoundFX.play('sticker');
+      showToast(`🎩 Troca de Chapéu entre ${pA.name} e ${pB.name}!`, 'info');
+    }
+
+    function executeDrawCard(playerIdx) {
+      if (gameState.roundOver || gameState.turnIndex !== playerIdx) return;
+      if (activePlayersCount() <= 1 || gameState.deck.length === 0) return;
+
+      const player = gameState.players[playerIdx];
+      const drawn = gameState.deck.pop();
+      player.hand.push(drawn);
+      player.hand.sort((a, b) => a - b);
+
+      SoundFX.play('draw');
+
+      if (gameState.deck.length === 0) {
+        triggerRoundEnd(-1);
+        return;
+      }
+
+      advanceTurn();
+    }
+
+    function executeQuitRound(playerIdx) {
+      if (gameState.roundOver || gameState.turnIndex !== playerIdx) return;
+      const player = gameState.players[playerIdx];
+      player.outOfRound = true;
+      SoundFX.play('quit');
+
+      if (activePlayersCount() === 0) {
+        triggerRoundEnd(-1);
+        return;
+      }
+
+      advanceTurn();
+    }
+
+    /* ==================== CONTROLES DO JOGADOR HUMANO ==================== */
+    function getLocalPlayerIndex() {
+      if (!gameState) return -1;
+      if (gameState.mode === 'solo') return 0;
+      if (gameState.mode === 'pass-and-play') return passActiveViewerIdx;
+      // No P2P o lugar é o id de membro do motor (estável no REJOIN).
+      // Espectador não tem lugar na mesa.
+      if (net && net.isSpectator()) return -1;
+      const myId = net ? net.getMyId() : myPeerId;
+      return gameState.players.findIndex(p => p.peerId === myId);
+    }
+
+    function humanPlayCard(cardIndex, doubleDrop = false) {
+      const myIdx = getLocalPlayerIndex();
+      if (gameState.turnIndex !== myIdx) {
+        SoundFX.play('buzz');
+        showToast("Aguarde a sua vez! ⏳", "info");
+        return;
+      }
+      const cardVal = gameState.players[myIdx].hand[cardIndex];
+      if (!isCardPlayable(cardVal, gameState.discardTop)) {
+        SoundFX.play('buzz');
+        const nextVal = gameState.discardTop === 7 ? '1' : (gameState.discardTop === 6 ? '🦙' : gameState.discardTop + 1);
+        const topLabel = gameState.discardTop === 7 ? '🦙' : gameState.discardTop;
+        showToast(`Carta inválida! Jogue ${topLabel} ou ${nextVal}.`, "error");
+        return;
+      }
+
+      if (gameState.mode === 'p2p-host' || gameState.mode === 'p2p-client') {
+        // O convidado (e o anfitrião local) NUNCA executa localmente: manda
+        // o VALOR da carta — nunca o índice — e o anfitrião valida e aplica.
+        sendP2PProgress({ action: 'play', cardVal, doubleDrop });
+      } else {
+        executePlayCard(myIdx, cardIndex, doubleDrop);
+      }
+    }
+
+    function humanPlayDoubleDrop() {
+      const myIdx = getLocalPlayerIndex();
+      const me = gameState.players[myIdx];
+      const pairIdx = me.hand.findIndex((val, idx) =>
+        isCardPlayable(val, gameState.discardTop) && me.hand.indexOf(val) !== idx
+      );
+      if (pairIdx >= 0) {
+        humanPlayCard(me.hand.indexOf(me.hand[pairIdx]), true);
+      }
+    }
+
+    function humanDrawCard() {
+      const myIdx = getLocalPlayerIndex();
+      if (gameState.turnIndex !== myIdx) {
+        SoundFX.play('buzz');
+        showToast("Aguarde a sua vez! ⏳", "info");
+        return;
+      }
+      if (activePlayersCount() <= 1) {
+        SoundFX.play('buzz');
+        showToast("🚫 Último ativo na rodada: proibido comprar cartas!", "error");
+        return;
+      }
+      if (gameState.deck.length === 0) return;
+
+      if (gameState.mode === 'p2p-host' || gameState.mode === 'p2p-client') {
+        sendP2PProgress({ action: 'draw' });
+      } else {
+        executeDrawCard(myIdx);
+      }
+    }
+
+    function humanQuitRound() {
+      const myIdx = getLocalPlayerIndex();
+      if (gameState.turnIndex !== myIdx) return;
+      if (gameState.mode === 'p2p-host' || gameState.mode === 'p2p-client') {
+        sendP2PProgress({ action: 'quit' });
+      } else {
+        executeQuitRound(myIdx);
+      }
+    }
+
+    /* ==================== IA DOS BOTS ==================== */
+    function scheduleBotIfNeeded() {
+      if (gameState.mode === 'p2p-client' || gameState.mode === 'pass-and-play' || gameState.roundOver) return;
+      const current = gameState.players[gameState.turnIndex];
+      if (!current || !current.isBot) return;
+
+      botTurnTimer = setTimeout(() => {
+        runBotDecision(gameState.turnIndex);
+      }, 900);
+    }
+
+    function runBotDecision(botIdx) {
+      if (gameState.roundOver || gameState.turnIndex !== botIdx) return;
+      const bot = gameState.players[botIdx];
+      // O lugar pode ter voltado a ser humano (REJOIN tirou o bot-proxy):
+      // o timer pendente não pode jogar por ele.
+      if (!bot || !bot.isBot) return;
+      const top = gameState.discardTop;
+      const diff = gameState.difficulty;
+      const canDraw = activePlayersCount() > 1 && gameState.deck.length > 0;
+
+      const playableIndices = [];
+      bot.hand.forEach((c, idx) => {
+        if (isCardPlayable(c, top)) playableIndices.push(idx);
+      });
+
+      const currentPenalty = calculateHandPenalty(bot.hand);
+
+      if (diff === 'easy') {
+        if (playableIndices.length > 0) {
+          const pick = playableIndices[Math.floor(Math.random() * playableIndices.length)];
+          executePlayCard(botIdx, pick, false);
+        } else if (canDraw && currentPenalty < 16) {
+          executeDrawCard(botIdx);
+        } else {
+          executeQuitRound(botIdx);
+        }
+        return;
+      }
+
+      if (diff === 'medium' || diff === 'hard') {
+        if (playableIndices.length > 0) {
+          playableIndices.sort((a, b) => {
+            const valA = bot.hand[a];
+            const valB = bot.hand[b];
+            return (valB === 7 ? 10 : valB) - (valA === 7 ? 10 : valA);
+          });
+          const chosenIdx = playableIndices[0];
+          const chosenVal = bot.hand[chosenIdx];
+          const hasPair = gameState.houseRules && gameState.houseRules.doubleDrop && bot.hand.filter(x => x === chosenVal).length > 1;
+          executePlayCard(botIdx, chosenIdx, hasPair);
+        } else {
+          const limit = gameState.targetPoints === 25 ? 8 : 12;
+          if (!canDraw || currentPenalty <= 5 || currentPenalty >= limit) {
+            executeQuitRound(botIdx);
+          } else {
+            executeDrawCard(botIdx);
+          }
+        }
+      }
+    }
+
+    /* ==================== FIM DE RODADA & ESCOLHA DE FICHA ==================== */
+    function triggerRoundEnd(winnerIdx) {
+      gameState.roundOver = true;
+      clearTimeout(botTurnTimer);
+      clearInterval(p2pTurnInterval);
+      renderGameTable();
+
+      if (winnerIdx >= 0) {
+        const winner = gameState.players[winnerIdx];
+        const myIdx = getLocalPlayerIndex();
+
+        // P2P: o anfitrião NÃO devolve sozinho — se o vencedor tem os dois
+        // tipos de ficha, registra a pendência no estado e publica; o
+        // vencedor (local ou remoto) escolhe no modal modal-chip-return.
+        // Bot, ou vencedor com um só tipo de ficha: automático como antes.
+        if ((gameState.mode === 'p2p-host' || gameState.mode === 'p2p-client') && !winner.isBot && winner.blackTokens > 0 && winner.whiteTokens > 0) {
+          gameState.pendingChipReturn = { winnerIdx };
+          publishP2PState();
+          syncPendingModals();
+          return;
+        }
+
+        if (winnerIdx === myIdx && !winner.isBot && winner.blackTokens > 0 && winner.whiteTokens > 0) {
+          pendingChipReturnContext = { winnerIdx };
+          SoundFX.play('win');
+          toggleModal('modal-chip-return', true);
+          return;
+        }
+
+        const autoChoice = winner.blackTokens > 0 ? 'black' : (winner.whiteTokens > 0 ? 'white' : null);
+        finalizeRoundScoring(winnerIdx, autoChoice);
+      } else {
+        finalizeRoundScoring(-1, null);
+      }
+    }
+
+    function confirmHumanChipReturn(choice) {
+      toggleModal('modal-chip-return', false);
+      SoundFX.play('chip');
+      if (gameState && (gameState.mode === 'p2p-host' || gameState.mode === 'p2p-client')) {
+        // Vai pelo motor — o anfitrião valida a pendência e pontua.
+        sendP2PProgress({ action: 'chip-return', choice });
+        return;
+      }
+      const ctx = pendingChipReturnContext;
+      pendingChipReturnContext = null;
+      finalizeRoundScoring(ctx ? ctx.winnerIdx : getLocalPlayerIndex(), choice);
+    }
+
+    function finalizeRoundScoring(winnerIdx, returnedChipChoice) {
+      const roundResults = gameState.players.map((p, idx) => {
+        let returnedLabel = null;
+        let penalty = 0;
+
+        if (idx === winnerIdx) {
+          if (returnedChipChoice === 'black' && p.blackTokens > 0) {
+            p.blackTokens -= 1;
+            returnedLabel = 'Devolveu 1 Ficha Preta (-10 pts)';
+          } else if (returnedChipChoice === 'white' && p.whiteTokens > 0) {
+            p.whiteTokens -= 1;
+            returnedLabel = 'Devolveu 1 Ficha Branca (-1 pt)';
+          }
+        } else {
+          penalty = calculateHandPenalty(p.hand);
+          p.whiteTokens += penalty;
+          while (p.whiteTokens >= 10) {
+            p.whiteTokens -= 10;
+            p.blackTokens += 1;
+          }
+        }
+
+        return {
+          name: p.name,
+          avatarType: p.avatarType,
+          avatarValue: p.avatarValue,
+          hand: [...p.hand],
+          penalty,
+          returnedLabel,
+          blackTokens: p.blackTokens,
+          whiteTokens: p.whiteTokens,
+          totalPoints: getTotalPoints(p),
+          isWinner: idx === winnerIdx
+        };
+      });
+
+      const maxPts = Math.max(...gameState.players.map(p => getTotalPoints(p)));
+      gameState.matchOver = maxPts >= gameState.targetPoints;
+
+      const myIdx = gameState.mode === 'pass-and-play' ? 0 : getLocalPlayerIndex();
+      let coinsEarned = 15;
+      if (myIdx === winnerIdx) coinsEarned += 35;
+
+      if (gameState.matchOver) {
+        userProfile.stats.played += 1;
+        const minPts = Math.min(...gameState.players.map(p => getTotalPoints(p)));
+        const myFinalPts = getTotalPoints(gameState.players[myIdx]);
+        if (myFinalPts === minPts) {
+          coinsEarned += 85;
+          userProfile.stats.wins += 1;
+          userProfile.stats.streak += 1;
+          if (userProfile.stats.streak > userProfile.stats.bestStreak) {
+            userProfile.stats.bestStreak = userProfile.stats.streak;
+          }
+          if (myFinalPts === 0) userProfile.stats.zeroPointWins += 1;
+        } else {
+          userProfile.stats.streak = 0;
+        }
+      }
+
+      userProfile.coins += coinsEarned;
+      persistProfile();
+      evaluateAchievements();
+      SoundFX.play('win');
+
+      const summaryPayload = {
+        round: gameState.round,
+        targetPoints: gameState.targetPoints,
+        matchOver: gameState.matchOver,
+        winnerIdx,
+        nextStarterIdx: winnerIdx >= 0 ? winnerIdx : (gameState.turnIndex + 1) % gameState.players.length,
+        results: roundResults,
+        coinsEarned
+      };
+
+      if (gameState.mode === 'p2p-host' || gameState.mode === 'p2p-client') {
+        // O resumo viaja no próprio estado (lastSummary): o cliente mostra
+        // o modal quando o STATE chega (maybeShowSummaryFromState). Sem
+        // mensagem ROUND_SUMMARY separada — uma fonte só de verdade.
+        gameState.lastSummary = summaryPayload;
+        lastShownSummaryKey = summaryKey(summaryPayload);
+        publishP2PState();
+      }
+
+      showRoundSummaryModal(summaryPayload);
+    }
+
+    let pendingNextStarter = 0;
+
+    function showRoundSummaryModal(summary) {
+      pendingNextStarter = summary.nextStarterIdx;
+      document.getElementById('summary-coins-earned').textContent = `+${summary.coinsEarned} 🪙`;
+
+      if (summary.matchOver) {
+        const sorted = [...summary.results].sort((a, b) => a.totalPoints - b.totalPoints);
+        document.getElementById('summary-emoji').textContent = '👑';
+        document.getElementById('summary-title').textContent = `Campeão: ${sorted[0].name}!`;
+        document.getElementById('summary-subtitle').textContent = `Limite de ${summary.targetPoints} pts atingido! Vence quem tem menos pontos.`;
+        document.getElementById('btn-next-round').textContent = '🏠 VOLTAR AO INÍCIO';
+      } else {
+        document.getElementById('summary-emoji').textContent = summary.winnerIdx >= 0 ? '🎉' : '🏳️';
+        document.getElementById('summary-title').textContent = summary.winnerIdx >= 0
+          ? `${summary.results[summary.winnerIdx].name} Bateu!`
+          : `Fim da Rodada ${summary.round}`;
+        document.getElementById('summary-subtitle').textContent = 'Cartas repetidas contaram apenas 1 vez!';
+        document.getElementById('btn-next-round').textContent = '➡️ PRÓXIMA RODADA';
+      }
+
+      const listEl = document.getElementById('summary-players-list');
+      listEl.innerHTML = summary.results.map(r => {
+        const seen = new Set();
+        const cardsBadges = r.hand.length === 0
+          ? `<span class="text-xs font-extrabold text-emerald-300">Mão zerada! ✨</span>`
+          : r.hand.map(v => {
+              const isDup = seen.has(v);
+              seen.add(v);
+              const bg = OFFICIAL_CARDS[v].bg;
+              return `<span style="background:${bg}" class="px-1.5 py-0.5 rounded font-display font-bold text-white text-[11px] border border-white ${isDup ? 'opacity-45 line-through' : ''}">${v === 7 ? '🦙' : v}</span>`;
+            }).join(' ');
+
+        return `
+          <div class="bg-black/40 p-3 rounded-2xl border-2 ${r.isWinner ? 'border-[#3aaa35]' : 'border-white/15'} flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-9 h-9 rounded-full overflow-hidden shrink-0 border-2 border-white/40">
+                ${renderAvatarHTML(r.avatarType, r.avatarValue)}
+              </div>
+              <div class="min-w-0">
+                <div class="font-extrabold text-sm truncate">${r.name}</div>
+                <div class="flex flex-wrap gap-1 mt-1">${cardsBadges}</div>
+                ${r.returnedLabel ? `<div class="text-[11px] text-emerald-300 font-extrabold mt-0.5">${r.returnedLabel}</div>` : ''}
+              </div>
+            </div>
+            <div class="text-right shrink-0">
+              <div class="text-xs font-extrabold ${r.penalty > 0 ? 'text-rose-300' : 'text-emerald-300'}">
+                ${r.penalty > 0 ? `+${r.penalty} pts` : '0 pts'}
+              </div>
+              <div class="font-display font-bold text-base text-[#ffcc00]">
+                ${r.totalPoints} pts
+              </div>
+              <div class="flex items-center justify-end gap-1 mt-0.5">
+                <span class="chip-black scale-75">10</span><span class="text-[11px] font-bold">${r.blackTokens}</span>
+                <span class="chip-white scale-75">1</span><span class="text-[11px] font-bold">${r.whiteTokens}</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      toggleModal('modal-round-summary', true);
+    }
+
+    function proceedAfterSummary() {
+      toggleModal('modal-round-summary', false);
+      if (gameState.matchOver) {
+        leaveToLobby();
+        return;
+      }
+      if (gameState.mode === 'p2p-client') {
+        showToast("Aguardando o anfitrião iniciar a próxima rodada...", "info");
+        return;
+      }
+      gameState.round += 1;
+      setupNewRound(pendingNextStarter);
+    }
+
+    /* ============================================================================
+       8. DICA TÁTICA & STICKERS
+    ============================================================================ */
+    function useTacticalHint() {
+      const myIdx = getLocalPlayerIndex();
+      if (!gameState || gameState.turnIndex !== myIdx) {
+        showToast("Peça uma dica quando for a sua vez! 💡", "info");
+        return;
+      }
+
+      const cost = hintUsedFreeThisMatch ? 15 : 0;
+      if (cost > 0 && userProfile.coins < cost) {
+        showToast("Você precisa de 15 🪙 para mais dicas!", "error");
+        return;
+      }
+
+      if (cost > 0) {
+        userProfile.coins -= cost;
+        persistProfile();
+      } else {
+        hintUsedFreeThisMatch = true;
+      }
+
+      const me = gameState.players[myIdx];
+      const top = gameState.discardTop;
+      const playable = me.hand.filter(c => isCardPlayable(c, top));
+      const penalty = calculateHandPenalty(me.hand);
+      const canDraw = activePlayersCount() > 1 && gameState.deck.length > 0;
+
+      let advice = '';
+      currentHintCardVal = null;
+
+      if (playable.length > 0) {
+        playable.sort((a, b) => (b === 7 ? 10 : b) - (a === 7 ? 10 : a));
+        const bestCard = playable[0];
+        currentHintCardVal = bestCard;
+        const label = bestCard === 7 ? 'Lhama (🦙 - 10 pts)' : `carta ${bestCard}`;
+        advice = `💡 Melhor jogada: Descarte a ${label} agora para aliviar sua mão!`;
+      } else if (penalty <= 5 || !canDraw) {
+        advice = `💡 Dica: Clique em "Sair da Rodada" (🏳️)! Você tem apenas ${penalty} pt(s) — melhor garantir do que arriscar comprar uma Lhama.`;
+      } else {
+        advice = `💡 Dica: Compre 1 carta do monte! Sua penalidade atual (${penalty} pts) está alta.`;
+      }
+
+      const banner = document.getElementById('hint-banner');
+      banner.textContent = advice;
+      banner.classList.remove('hidden');
+      SoundFX.play('sticker');
+      renderGameTable();
+    }
+
+    function hideHintBanner() {
+      document.getElementById('hint-banner').classList.add('hidden');
+    }
+
+    function toggleStickerDrawer() {
+      const drawer = document.getElementById('sticker-drawer');
+      drawer.classList.toggle('hidden');
+      drawer.classList.toggle('grid');
+    }
+
+    function sendSticker(emoji, text) {
+      toggleStickerDrawer();
+      const myIdx = getLocalPlayerIndex();
+      spawnStickerBubble(myIdx, emoji, text);
+
+      if (gameState && (gameState.mode === 'p2p-host' || gameState.mode === 'p2p-client') && net) {
+        net.sendCustom('sticker', { playerIdx: myIdx, emoji, text });
+      }
+    }
+
+    function spawnStickerBubble(playerIdx, emoji, text) {
+      SoundFX.play('sticker');
+      const myIdx = getLocalPlayerIndex();
+      const slotId = playerIdx === myIdx ? 'local-sticker-slot' : `opp-sticker-slot-${playerIdx}`;
+      const container = document.getElementById(slotId);
+      if (!container) return;
+
+      container.innerHTML = `
+        <div class="comic-bubble bg-white text-slate-900 border-2 border-slate-900 px-3 py-1.5 rounded-2xl shadow-xl flex items-center gap-1.5 whitespace-nowrap">
+          <span class="text-2xl">${emoji}</span>
+          <span class="font-display font-bold text-xs sm:text-sm">${text}</span>
+        </div>
+      `;
+      setTimeout(() => {
+        if (container) container.innerHTML = '';
+      }, 2800);
+    }
+
+    /* ============================================================================
+       9. RENDERIZAÇÃO DA MESA DE JOGO
+    ============================================================================ */
+    function renderGameTable() {
+      if (!gameState) return;
+      const myIdx = getLocalPlayerIndex();
+      const isMyTurn = gameState.turnIndex === myIdx && !gameState.roundOver;
+      const onlyOneActive = activePlayersCount() <= 1;
+
+      document.getElementById('game-round-num').textContent = gameState.round;
+      document.getElementById('game-target-pts').textContent = `${gameState.targetPoints} pts`;
+      document.getElementById('game-mode-badge').textContent = gameState.modeLabel;
+      document.getElementById('deck-count-badge').textContent = `${gameState.deck.length} cartas`;
+
+      // Badges de Regras da Casa ativas
+      const hrBadges = [];
+      if (gameState.houseRules?.turbo25) hrBadges.push('⚡25');
+      if (gameState.houseRules?.doubleDrop) hrBadges.push('👯Par');
+      if (gameState.houseRules?.hatSwap) hrBadges.push('🎩Troca');
+      document.getElementById('active-house-rules-badges').innerHTML = hrBadges.map(b =>
+        `<span class="px-1.5 py-0.5 rounded bg-[#ffcc00] text-slate-950 font-black text-[10px]">${b}</span>`
+      ).join('');
+
+      // Carta da Mesa e Guia Visual de Sequência Aceita
+      const top = gameState.discardTop;
+      const next = top === 7 ? 1 : top + 1;
+      const topLabel = top === 7 ? '🦙' : top;
+      const nextLabel = next === 7 ? '🦙' : next;
+      document.getElementById('valid-moves-pill').textContent = `${topLabel} ou ${nextLabel}`;
+      document.getElementById('discard-pile-slot').innerHTML = renderOfficialCardHTML(top, { size: 'top' });
+
+      // Indicador Passo-a-Passo
+      const activePlayer = gameState.players[gameState.turnIndex];
+      document.getElementById('turn-indicator-text').textContent = isMyTurn
+        ? `🔥 SUA VEZ (${activePlayer.name}): Jogue ${topLabel} ou ${nextLabel}, Compre ou Saia!`
+        : `⏳ Vez de ${activePlayer ? activePlayer.name : '...'}`;
+
+      const lastActiveEl = document.getElementById('last-active-warning');
+      if (onlyOneActive && !gameState.roundOver) lastActiveEl.classList.remove('hidden');
+      else lastActiveEl.classList.add('hidden');
+
+      // Oponentes
+      const opponents = gameState.players
+        .map((p, idx) => ({ ...p, originalIdx: idx }))
+        .filter(p => p.originalIdx !== myIdx);
+
+      document.getElementById('opponents-area').innerHTML = opponents.map(opp => {
+        const isTurn = gameState.turnIndex === opp.originalIdx && !gameState.roundOver;
+        return `
+          <div class="panel-board rounded-2xl p-2.5 flex items-center justify-between gap-2 relative transition ${isTurn ? 'ring-2 ring-[#ffcc00] bg-white/15' : ''} ${opp.outOfRound ? 'opacity-60' : ''}">
+            <div id="opp-sticker-slot-${opp.originalIdx}" class="absolute -bottom-10 left-3 pointer-events-none z-50"></div>
+            <div class="flex items-center gap-2 min-w-0">
+              <div class="w-9 h-9 rounded-full overflow-hidden border-2 ${isTurn ? 'border-[#ffcc00]' : 'border-white/40'} shrink-0">
+                ${renderAvatarHTML(opp.avatarType, opp.avatarValue)}
+              </div>
+              <div class="min-w-0">
+                <div class="font-extrabold text-xs sm:text-sm truncate flex items-center gap-1">
+                  <span>${opp.name}</span>
+                  ${opp.isBot ? '<span class="text-[10px] opacity-75">🤖</span>' : ''}
+                </div>
+                <div class="flex items-center gap-1.5 mt-0.5">
+                  <span class="chip-black scale-75">10</span><span class="text-[11px] font-extrabold">${opp.blackTokens}</span>
+                  <span class="chip-white scale-75">1</span><span class="text-[11px] font-extrabold">${opp.whiteTokens}</span>
+                  <span class="text-[11px] font-extrabold text-[#ffcc00] ml-0.5">(${getTotalPoints(opp)} pts)</span>
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-col items-end shrink-0">
+              ${opp.outOfRound
+                ? `<span class="px-2 py-0.5 rounded-full bg-[#e30613] text-white text-[10px] font-extrabold">Saiu 🏳️</span>`
+                : `<div class="flex items-center gap-1 bg-black/40 border border-white/25 px-2 py-1 rounded-xl">
+                     <span class="text-xs">🃏</span>
+                     <span class="font-display font-bold text-xs text-white">${opp.hand.length}</span>
+                   </div>`
+              }
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      // Jogador Local
+      const me = gameState.players[myIdx];
+      if (me) {
+        document.getElementById('local-player-avatar').innerHTML = renderAvatarHTML(me.avatarType, me.avatarValue);
+        document.getElementById('local-player-name').textContent = me.name;
+        document.getElementById('local-black-tokens').textContent = me.blackTokens;
+        document.getElementById('local-white-tokens').textContent = me.whiteTokens;
+        document.getElementById('local-total-points').textContent = getTotalPoints(me);
+
+        const statusBadge = document.getElementById('local-player-status');
+        if (me.outOfRound) {
+          statusBadge.textContent = 'Fora da Rodada 🏳️';
+          statusBadge.className = 'text-[10px] px-2 py-0.5 rounded-full bg-[#e30613] text-white font-extrabold';
+        } else if (isMyTurn) {
+          statusBadge.textContent = 'Sua Vez!';
+          statusBadge.className = 'text-[10px] px-2 py-0.5 rounded-full bg-[#ffcc00] text-slate-950 font-extrabold';
+        } else {
+          statusBadge.textContent = 'Aguardando';
+          statusBadge.className = 'text-[10px] px-2 py-0.5 rounded-full bg-white/15 text-white font-extrabold';
+        }
+
+        document.getElementById('btn-quit-round').disabled = !isMyTurn || me.outOfRound;
+        document.getElementById('btn-draw-pile').disabled = !isMyTurn || me.outOfRound || onlyOneActive || gameState.deck.length === 0;
+        document.getElementById('hint-cost-label').textContent = hintUsedFreeThisMatch ? 'Dica (15 🪙)' : 'Dica Grátis';
+
+        // Verifica Dupla Queda disponível
+        const hasDoubleDrop = isMyTurn && gameState.houseRules?.doubleDrop && me.hand.some((val, idx) =>
+          isCardPlayable(val, top) && me.hand.indexOf(val) !== idx
+        );
+        const ddBar = document.getElementById('double-drop-bar');
+        if (hasDoubleDrop) {
+          ddBar.classList.remove('hidden');
+          ddBar.classList.add('flex');
+        } else {
+          ddBar.classList.add('hidden');
+          ddBar.classList.remove('flex');
+        }
+
+        document.getElementById('player-hand').innerHTML = me.hand.map((cardVal, idx) => {
+          const canPlay = isMyTurn && !me.outOfRound && isCardPlayable(cardVal, top);
+          const isHint = currentHintCardVal === cardVal;
+          return renderOfficialCardHTML(cardVal, {
+            playable: canPlay,
+            disabled: !canPlay,
+            hint: isHint,
+            onClick: `humanPlayCard(${idx}, false)`
+          });
+        }).join('');
+      }
+    }
+
+    /* ============================================================================
+       10. MULTIPLAYER P2P VIA MOTOR room-net.js v0.1.2 (?room=ABCD, ?sala=ABCD)
+       ----------------------------------------------------------------------------
+       O motor é a única autoridade de rede: cria/entrar, pronto, heartbeat,
+       REJOIN por token, migração de anfitrião e estado versionado. O jogo só
+       entrega getState()/applyState() e valida as ações no anfitrião.
+       Limitação aceita e documentada (ANALISE.md): o estado inteiro viaja —
+       cada aparelho vê a mão de todos e a ordem do baralho. Jogo entre
+       amigos, sem anti-cheat, sem aposta. Sem criptografia além do TLS do
+       WebRTC (o motor não oferece).
+       Solo e Passa e Joga NÃO usam o motor e seguem idênticos.
+    ============================================================================ */
+    const NET_PREFIX = 'lhama:';
+    const NET_PEER_PREFIX = 'lhama-';
+    let net = null;
+    let myPeerId = null;
+    let p2pRoomCode = '';
+
+    function makeActionId() {
+      return Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e9).toString(36);
+    }
+
+    // Envia uma ação ao anfitrião pelo motor (com id único anti-duplicata).
+    // No anfitrião, cai no mesmo evento local (onNetProgress) — um caminho só.
+    function sendP2PProgress(action) {
+      if (!net || !net.getGameId()) return false;
+      return net.sendProgress(Object.assign({ id: makeActionId() }, action || {}));
+    }
+
+    function publishP2PState() {
+      if (net && net.isHost() && net.getGameId() && gameState) net.publishState();
+    }
+
+    // Compat: os fluxos antigos chamam broadcastGameState(); no P2P isso
+    // agora é o publishState() versionado do motor (só o anfitrião).
+    function broadcastGameState() {
+      if (gameState && gameState.mode === 'p2p-host') publishP2PState();
+    }
+
+    function summaryKey(summary) {
+      if (!summary || !gameState) return '';
+      return 'summary:' + gameState.round + ':' + summary.winnerIdx + ':' +
+        summary.results.map(r => r.totalPoints).join(',');
+    }
+
+    // Avatar de um membro do lobby para o formato do jogo (avatarType/Value).
+    // Só a foto viaja no perfil do motor; o avatar SVG escolhido fica no
+    // aparelho de cada um (o anfitrião usa o seu próprio no seu lugar).
+    function memberAvatar(m) {
+      if (m.photo) return { avatarType: 'img', avatarValue: m.photo };
+      return { avatarType: 'svg', avatarValue: SVG_AVATARS[0].svg };
+    }
+
+    /* ---------- callbacks do motor ---------- */
+
+    // STATE aplicado (motor): vira o gameState local, ajusta o modo ao papel
+    // (anfitrião/cliente), abre a mesa e sincroniza modais/timer/bots.
+    function applyNetState(state, meta) {
+      if (!state) return;
+      gameState = state;
+      if (net && net.getCode()) {
+        gameState.mode = net.isHost() ? 'p2p-host' : 'p2p-client';
+      }
+      if (document.getElementById('screen-game').classList.contains('hidden')) {
+        switchScreen('screen-game');
+      }
+      if (!gameState.roundOver) toggleModal('modal-round-summary', false);
+      syncPendingModals();
+      maybeShowSummaryFromState();
+      renderGameTable();
+      startTurnTimerIfNeeded();
+      scheduleBotIfNeeded();
+      maybeResolvePendingHost();
+    }
+
+    function syncFromNetState() {
+      if (!gameState) return;
+      syncPendingModals();
+      maybeShowSummaryFromState();
+      renderGameTable();
+    }
+
+    // Mostra o resumo da rodada que veio no estado (lastSummary), uma vez só.
+    function maybeShowSummaryFromState() {
+      if (!gameState || !gameState.lastSummary) return;
+      const key = summaryKey(gameState.lastSummary);
+      if (!key || key === lastShownSummaryKey) return;
+      lastShownSummaryKey = key;
+      showRoundSummaryModal(gameState.lastSummary);
+    }
+
+    // Abre os modais de escolha pendente quando a vez é minha; esconde quando
+    // a pendência some (outro jogador escolheu / bot resolveu / nova rodada).
+    function syncPendingModals() {
+      if (!gameState) return;
+      const myIdx = getLocalPlayerIndex();
+
+      const pend = gameState.pendingHatSwap;
+      if (pend && pend.playerIdx === myIdx && gameState.players[myIdx] && !gameState.players[myIdx].isBot) {
+        const key = 'hat:' + pend.playerIdx + ':' + gameState.round + ':' + gameState.turnIndex;
+        if (key !== lastHatSwapModalKey) {
+          lastHatSwapModalKey = key;
+          const targets = gameState.players
+            .map((p, i) => ({ p, i }))
+            .filter(x => x.i !== pend.playerIdx && !x.p.outOfRound && x.p.hand.length > 0);
+          if (targets.length > 0) openHatSwapModal(pend.playerIdx, targets);
+        }
+      } else {
+        toggleModal('modal-hat-swap', false);
+        if (!pend) lastHatSwapModalKey = '';
+      }
+
+      const chip = gameState.pendingChipReturn;
+      if (chip && chip.winnerIdx === myIdx && gameState.players[myIdx] && !gameState.players[myIdx].isBot) {
+        const key = 'chip:' + chip.winnerIdx + ':' + gameState.round;
+        if (key !== lastChipModalKey) {
+          lastChipModalKey = key;
+          pendingChipReturnContext = { winnerIdx: chip.winnerIdx };
+          SoundFX.play('win');
+          toggleModal('modal-chip-return', true);
+        }
+      } else {
+        toggleModal('modal-chip-return', false);
+        if (!chip) lastChipModalKey = '';
+      }
+    }
+
+    // Anfitrião resolve pendências cujo dono virou bot (bot-proxy de quem caiu
+    // ou bot normal): Troca de Chapéu escolhe a menor mão; ficha devolve a
+    // preta primeiro. Nunca bloqueia a partida esperando um humano ausente.
+    function maybeResolvePendingHost() {
+      if (!net || !net.isHost() || !gameState) return;
+      const hs = gameState.pendingHatSwap;
+      if (hs) {
+        const p = gameState.players[hs.playerIdx];
+        if (p && p.isBot) {
+          const targets = gameState.players
+            .map((pl, i) => ({ pl, i }))
+            .filter(x => x.i !== hs.playerIdx && !x.pl.outOfRound && x.pl.hand.length > 0)
+            .sort((a, b) => a.pl.hand.length - b.pl.hand.length);
+          gameState.pendingHatSwap = null;
+          if (targets.length > 0) performRandomCardSwap(hs.playerIdx, targets[0].i);
+          advanceTurn();
+        }
+      }
+      const cp = gameState.pendingChipReturn;
+      if (cp) {
+        const w = gameState.players[cp.winnerIdx];
+        if (w && w.isBot) {
+          const choice = w.blackTokens > 0 ? 'black' : (w.whiteTokens > 0 ? 'white' : null);
+          gameState.pendingChipReturn = null;
+          finalizeRoundScoring(cp.winnerIdx, choice);
+        }
+      }
+    }
+
+    // Anfitrião recebe uma ação (progress) de um jogador — ou dele mesmo, pelo
+    // evento local do motor. Valida tudo (vez, carta jogável por VALOR, vez da
+    // pendência, fichas) e ignora id repetido. Convidado nunca executa local.
+    function onNetProgress(e) {
+      if (!net || !net.isHost() || !gameState) return;
+      const data = e.data || {};
+      if (data.id) {
+        if (seenActionIds.has(data.id)) return; // idempotência
+        seenActionIds.add(data.id);
+      }
+      const memberId = e.member && e.member.id;
+      const pIdx = gameState.players.findIndex(p => p.peerId === memberId);
+      if (pIdx < 0) return;
+
+      if (data.action === 'play') {
+        if (gameState.roundOver || gameState.turnIndex !== pIdx) return;
+        const cardVal = data.cardVal;
+        if (!isCardPlayable(cardVal, gameState.discardTop)) return;
+        const cardIndex = gameState.players[pIdx].hand.indexOf(cardVal);
+        if (cardIndex < 0) return;
+        const doubleDrop = !!data.doubleDrop && gameState.houseRules && gameState.houseRules.doubleDrop &&
+          gameState.players[pIdx].hand.filter(v => v === cardVal).length > 1;
+        executePlayCard(pIdx, cardIndex, doubleDrop);
+        publishP2PState();
+      } else if (data.action === 'draw') {
+        if (gameState.roundOver || gameState.turnIndex !== pIdx) return;
+        if (activePlayersCount() <= 1 || gameState.deck.length === 0) return;
+        executeDrawCard(pIdx);
+        publishP2PState();
+      } else if (data.action === 'quit') {
+        if (gameState.roundOver || gameState.turnIndex !== pIdx) return;
+        executeQuitRound(pIdx);
+        publishP2PState();
+      } else if (data.action === 'hat-swap') {
+        const pend = gameState.pendingHatSwap;
+        if (!pend || pend.playerIdx !== pIdx) return; // sem pendência: não troca 2x
+        const target = gameState.players[data.targetIdx];
+        if (data.targetIdx == null || data.targetIdx === pIdx || !target ||
+            target.outOfRound || target.hand.length === 0) return;
+        gameState.pendingHatSwap = null;
+        performRandomCardSwap(pIdx, data.targetIdx);
+        advanceTurn(); // publica via broadcastGameState()
+        publishP2PState();
+      } else if (data.action === 'chip-return') {
+        const pend = gameState.pendingChipReturn;
+        if (!pend || pend.winnerIdx !== pIdx) return;
+        const winner = gameState.players[pIdx];
+        if ((data.choice === 'black' && winner.blackTokens <= 0) ||
+            (data.choice === 'white' && winner.whiteTokens <= 0)) return;
+        gameState.pendingChipReturn = null;
+        finalizeRoundScoring(pIdx, data.choice);
+      }
+    }
+
+    function ensureNet() {
+      if (net) return net;
+      if (typeof RoomNet === 'undefined') {
+        showToast('Motor de salas ainda não carregou — recarregue a página.', 'error');
+        return null;
+      }
+      net = RoomNet.create({
+        prefix: NET_PREFIX,
+        peerPrefix: NET_PEER_PREFIX,
+        maxPlayers: 4,
+        // Ganchos de teste (harness Node): sem eles, usa o PeerJS global.
+        Peer: (typeof window !== 'undefined' && window.__LHAMA_TEST_PEER__) || undefined,
+        timing: (typeof window !== 'undefined' && window.__LHAMA_TEST_TIMING__) || undefined,
+        getProfile: () => ({
+          name: userProfile.name || 'Você',
+          icon: '🦙',
+          photo: userProfile.avatarType === 'img' ? userProfile.avatarValue : null
+        }),
+        getState: () => gameState,
+        applyState: applyNetState,
+        onLobby: () => { renderP2PLobby(); },
+        onStart: () => { syncFromNetState(); },
+        onState: () => { syncFromNetState(); },
+        onMemberJoined: (m, info) => {
+          // REJOIN: tira o bot-proxy e devolve o lugar ao humano.
+          if (info && info.rejoined && net.isHost() && gameState) {
+            const p = gameState.players.find(pl => pl.peerId === m.id);
+            if (p && p.isBot && p.wasHumanPeerId === m.id) {
+              p.isBot = false;
+              delete p.wasHumanPeerId;
+              showToast(`👋 ${m.name} voltou à mesa!`, 'success');
+              publishP2PState();
+            }
+          }
+          renderP2PLobby();
+        },
+        onMemberLeft: (m, info) => {
+          // Queda no meio da partida: o lugar vira bot-proxy (mão e fichas
+          // mantidas) até o jogador voltar com REJOIN.
+          if (info && info.dropped && net.isHost() && gameState && !gameState.matchOver) {
+            const p = gameState.players.find(pl => pl.peerId === m.id);
+            if (p && !p.isBot) {
+              p.isBot = true;
+              p.wasHumanPeerId = m.id;
+              showToast(`🤖 ${m.name} caiu — um bot assumiu o lugar!`, 'info');
+              publishP2PState();
+              maybeResolvePendingHost();
+              scheduleBotIfNeeded();
+              renderGameTable();
+            }
+          }
+          renderP2PLobby();
+        },
+        onHostChanged: (info) => {
+          myPeerId = net.getMyId();
+          if (info.isHost) {
+            showToast('👑 Você agora é o anfitrião — a partida continua!', 'success');
+            if (gameState) {
+              gameState.mode = 'p2p-host';
+              // Quem estava offline (ex.: o anfitrião anterior) vira
+              // bot-proxy no novo anfitrião, para a partida não travar.
+              gameState.players.forEach(p => {
+                if (!p.isBot && p.peerId) {
+                  const m = net.getMember(p.peerId);
+                  if (m && m.connected === false) {
+                    p.isBot = true;
+                    p.wasHumanPeerId = p.peerId;
+                  }
+                }
+              });
+              publishP2PState();
+              maybeResolvePendingHost();
+              renderGameTable();
+              startTurnTimerIfNeeded();
+              scheduleBotIfNeeded();
+            }
+            renderP2PLobby();
+          } else {
+            showToast('Novo anfitrião na sala.', 'info');
+          }
+        },
+        onEvent: (e) => {
+          if (e.type === 'progress') onNetProgress(e);
+          else if (e.type === 'sticker') {
+            // O meu próprio sticker já apareceu localmente em sendSticker().
+            if (e.from === net.getMyId()) return;
+            spawnStickerBubble(e.playerIdx, e.emoji, e.text);
+          }
+        },
+        onError: (err) => {
+          showToast((err && err.message) || 'Erro na sala P2P.', 'error');
+          if (err && err.type === 'room-closed') leaveP2PRoom();
+        }
+      });
+      return net;
+    }
+
+    function drawSimpleQRCode(text) {
+      const canvas = document.getElementById('p2p-qr-canvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const size = canvas.width;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, size, size);
+      if (typeof qrcode === 'undefined') { // sem a lib, avisa em vez de desenhar um QR falso
+        ctx.fillStyle = '#0f172a'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('QR indisponível', size / 2, size / 2 - 4);
+        ctx.fillText('use o código', size / 2, size / 2 + 12);
+        return;
+      }
+      const qr = qrcode(0, 'M');
+      qr.addData(text);
+      qr.make();
+      const n = qr.getModuleCount();
+      const cell = Math.floor(size / n);
+      const off = Math.floor((size - n * cell) / 2);
+      ctx.fillStyle = '#0f172a';
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+        if (qr.isDark(r, c)) ctx.fillRect(off + c * cell, off + r * cell, cell, cell);
+      }
+    }
+
+    function getRoomShareURL() {
+      if (net && net.getCode() && net.getInviteLink) return net.getInviteLink();
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', p2pRoomCode);
+      return url.toString();
+    }
+
+    function copyInviteLink() {
+      const link = getRoomShareURL();
+      const temp = document.createElement('input');
+      temp.value = `🦙 Bora jogar LHAMA! Entre na minha sala (${p2pRoomCode}): ${link}`;
+      document.body.appendChild(temp);
+      temp.select();
+      document.execCommand('copy');
+      document.body.removeChild(temp);
+      showToast("🔗 Link de convite copiado para colar no WhatsApp!", "success");
+    }
+
+    async function createP2PRoom() {
+      const n = ensureNet();
+      if (!n) return;
+      p2pRoomCode = '';
+      switchScreen('screen-p2p-lobby');
+      document.getElementById('p2p-role-badge').textContent = 'ANFITRIÃO';
+      document.getElementById('p2p-room-code-display').textContent = '----';
+      document.getElementById('p2p-status-text').textContent = 'Abrindo sala na rede P2P...';
+      document.getElementById('p2p-host-options').classList.remove('hidden');
+      document.getElementById('btn-start-p2p-game').classList.remove('hidden');
+      document.getElementById('btn-ready-p2p').classList.add('hidden');
+      try {
+        const code = await n.createRoom(); // motor sorteia outro se estiver em uso
+        if (!code) {
+          showToast('Não consegui criar a sala — tente de novo.', 'error');
+          switchScreen('screen-lobby');
+          return;
+        }
+        p2pRoomCode = code;
+        myPeerId = n.getMyId();
+        document.getElementById('p2p-room-code-display').textContent = code;
+        document.getElementById('p2p-status-text').textContent = 'Sala pronta! Compartilhe o código ou link.';
+        drawSimpleQRCode(getRoomShareURL());
+        renderP2PLobby();
+      } catch (e) {
+        showToast('Não consegui criar a sala — tente de novo.', 'error');
+        switchScreen('screen-lobby');
+      }
+    }
+
+    async function joinP2PRoom(codeOverride = null) {
+      const n = ensureNet();
+      if (!n) return;
+      const raw = codeOverride || document.getElementById('join-room-code').value;
+      const code = (typeof RoomNet !== 'undefined' && RoomNet.normalizeCode)
+        ? RoomNet.normalizeCode(raw) : String(raw || '').trim().toUpperCase();
+      if (code.length !== 4) {
+        showToast('Digite o código de 4 caracteres!', 'error');
+        return;
+      }
+
+      p2pRoomCode = code;
+      switchScreen('screen-p2p-lobby');
+      document.getElementById('p2p-role-badge').textContent = 'CONVIDADO';
+      document.getElementById('p2p-room-code-display').textContent = code;
+      document.getElementById('p2p-status-text').textContent = `Conectando à sala ${code}...`;
+      document.getElementById('p2p-host-options').classList.add('hidden');
+      document.getElementById('btn-start-p2p-game').classList.add('hidden');
+      document.getElementById('btn-ready-p2p').classList.add('hidden');
+      drawSimpleQRCode(getRoomShareURL());
+
+      try {
+        const res = await n.joinRoom(code);
+        myPeerId = n.getMyId();
+        if (res && res.spectator) {
+          // Entrou no meio da partida (IN_PROGRESS) ou sala cheia: assiste.
+          // Não entra no jogo (sem lugar na mesa); vê a mesa via STATE.
+          document.getElementById('p2p-role-badge').textContent = 'ESPECTADOR';
+          document.getElementById('p2p-status-text').textContent =
+            res.reason === 'ROOM_FULL'
+              ? 'Sala cheia — você está assistindo 👀'
+              : 'Partida em andamento — você está assistindo 👀';
+          showToast('Você entrou como espectador 👀', 'info');
+        } else {
+          document.getElementById('p2p-status-text').textContent = 'Conectado! Aguardando o anfitrião iniciar...';
+        }
+        renderP2PLobby();
+      } catch (e) {
+        showToast('Sala não encontrada.', 'error');
+        leaveP2PRoom();
+      }
+    }
+
+    function toggleP2PReady() {
+      if (!net) return;
+      net.toggleReady();
+      renderP2PLobby();
+    }
+
+    function renderP2PLobby() {
+      const members = net ? net.getMembers() : [];
+      const seated = members.filter(m => !m.spectator);
+      document.getElementById('p2p-player-count').textContent = seated.length;
+      const list = document.getElementById('p2p-players-list');
+      list.innerHTML = members.map(p => {
+        const isMe = net && p.id === net.getMyId();
+        const av = memberAvatar(p);
+        const status = p.spectator ? 'ESPECTADOR'
+          : (p.connected === false ? 'OFFLINE'
+          : (p.isHost ? 'ANFITRIÃO' : (p.ready ? 'PRONTO' : 'NA SALA')));
+        const badgeCls = p.isHost ? 'bg-[#ffcc00] text-slate-950'
+          : (p.ready && !p.spectator ? 'bg-[#3aaa35] text-white' : 'bg-white/20 text-white');
+        return `
+        <div class="flex items-center justify-between bg-black/40 px-3 py-2 rounded-2xl border border-white/20">
+          <div class="flex items-center gap-2.5">
+            <div class="w-9 h-9 rounded-full overflow-hidden border-2 border-[#ffcc00]">
+              ${renderAvatarHTML(av.avatarType, av.avatarValue)}
+            </div>
+            <div>
+              <div class="font-extrabold text-sm leading-tight">${p.name}${isMe ? ' (você)' : ''}</div>
+              <div class="text-[10px] font-bold text-[#ffcc00]">${p.isHost ? 'Anfitrião 👑' : 'Jogador'}</div>
+            </div>
+          </div>
+          <span class="text-[11px] font-extrabold px-2 py-0.5 rounded-full ${badgeCls}">
+            ${status}
+          </span>
+        </div>
+      `;
+      }).join('');
+
+      const startBtn = document.getElementById('btn-start-p2p-game');
+      const readyBtn = document.getElementById('btn-ready-p2p');
+      if (!net || !net.getCode()) {
+        startBtn.classList.add('hidden');
+        readyBtn.classList.add('hidden');
+        return;
+      }
+      if (net.isSpectator()) {
+        startBtn.classList.add('hidden');
+        readyBtn.classList.add('hidden');
+        return;
+      }
+      if (net.isHost()) {
+        readyBtn.classList.add('hidden');
+        startBtn.classList.remove('hidden');
+        // O canStart() do motor conta só humanos sentados (>= 2, todos
+        // prontos). Com 1 humano + "Completar vagas com Bots", o anfitrião
+        // pode começar sozinho com bots — exceção documentada do jogo.
+        const fillBots = document.getElementById('p2p-fill-bots').checked;
+        const canStart = net.canStart() || (seated.length === 1 && fillBots);
+        startBtn.disabled = !canStart;
+        startBtn.textContent = canStart ? '🚀 COMEÇAR PARTIDA'
+          : (seated.length < 2 ? '⏳ AGUARDANDO JOGADORES…'
+          : '⏳ AGUARDANDO TODOS FICAREM PRONTOS…');
+      } else {
+        startBtn.classList.add('hidden');
+        readyBtn.classList.remove('hidden');
+        const me = net.getMember(net.getMyId());
+        readyBtn.textContent = me && me.ready
+          ? '✓ PRONTO! (tocar para cancelar)' : '✅ ESTOU PRONTO';
+      }
+    }
+
+    function hostStartP2PGame() {
+      if (!net || !net.isHost()) {
+        showToast('Só o anfitrião pode começar a partida.', 'error');
+        return;
+      }
+      const fillBots = document.getElementById('p2p-fill-bots').checked;
+      const useTimer = document.getElementById('p2p-turn-timer-opt').checked;
+      const seated = net.getMembers().filter(m => !m.spectator);
+      if (seated.length >= 2) {
+        if (!net.canStart()) {
+          showToast('Aguardando todos ficarem prontos!', 'error');
+          return;
+        }
+      } else if (!(seated.length === 1 && fillBots)) {
+        showToast("Precisa de 2+ jogadores ou marque 'Completar vagas com Bots'!", "error");
+        return;
+      }
+
+      const players = seated.map((m, idx) => {
+        const mine = m.id === net.getMyId();
+        const av = mine
+          ? { avatarType: userProfile.avatarType, avatarValue: userProfile.avatarValue }
+          : memberAvatar(m);
+        return {
+          id: 'p2p-' + idx,
+          peerId: m.id,
+          name: m.name,
+          title: mine ? userProfile.equippedTitle : 'Jogador',
+          avatarType: av.avatarType,
+          avatarValue: av.avatarValue,
+          isBot: false,
+          hand: [],
+          outOfRound: false,
+          blackTokens: 0,
+          whiteTokens: 0
+        };
+      });
+
+      if (fillBots) {
+        let botIdx = 0;
+        while (players.length < 4 && botIdx < BOT_PROFILES.length) {
+          const bp = BOT_PROFILES[botIdx++];
+          players.push({
+            id: 'bot-p2p-' + botIdx,
+            peerId: null,
+            name: bp.name,
+            title: 'Bot Oficial',
+            avatarType: 'svg',
+            avatarValue: SVG_AVATARS[bp.avatarIdx].svg,
+            isBot: true,
+            hand: [],
+            outOfRound: false,
+            blackTokens: 0,
+            whiteTokens: 0
+          });
+        }
+      }
+
+      gameState = {
+        mode: 'p2p-host',
+        difficulty: 'medium',
+        houseRules: { ...houseRules },
+        targetPoints: houseRules.turbo25 ? 25 : 40,
+        p2pTurnTimer: useTimer,
+        modeLabel: `Sala P2P: ${p2pRoomCode}`,
+        round: 1,
+        players,
+        deck: [],
+        discardHistory: [],
+        discardTop: 1,
+        turnIndex: 0,
+        roundOver: false,
+        matchOver: false,
+        pendingHatSwap: null,
+        pendingChipReturn: null,
+        lastSummary: null
+      };
+
+      hintUsedFreeThisMatch = false;
+      dealNewRound(gameState, 0);
+      net.startMatch(gameState); // applyState local + STATE para todos
+    }
+
+    function copyRoomCode() {
+      const temp = document.createElement('input');
+      temp.value = p2pRoomCode;
+      document.body.appendChild(temp);
+      temp.select();
+      document.execCommand('copy');
+      document.body.removeChild(temp);
+      showToast(`Código ${p2pRoomCode} copiado! 📋`, 'success');
+    }
+
+    function destroyPeer() {
+      if (net) {
+        try { net.leaveRoom(); } catch (e) { /* sem sala */ }
+      }
+      myPeerId = null;
+    }
+
+    function leaveP2PRoom() {
+      destroyPeer();
+      switchScreen('screen-lobby');
+    }
+
+    /* ============================================================================
+       11. UTILITÁRIOS DE TELA & TOASTS
+    ============================================================================ */
+    function switchScreen(screenId) {
+      ['screen-lobby', 'screen-p2p-lobby', 'screen-game'].forEach(id => {
+        const el = document.getElementById(id);
+        if (id === screenId) {
+          el.classList.remove('hidden');
+          el.classList.add('flex');
+        } else {
+          el.classList.add('hidden');
+          el.classList.remove('flex');
+        }
+      });
+    }
+
+    function toggleModal(modalId, show) {
+      const el = document.getElementById(modalId);
+      if (show) {
+        el.classList.remove('hidden');
+        el.classList.add('flex');
+      } else {
+        el.classList.add('hidden');
+        el.classList.remove('flex');
+      }
+    }
+
+    function leaveToLobby() {
+      clearTimeout(botTurnTimer);
+      clearInterval(p2pTurnInterval);
+      destroyPeer();
+      gameState = null;
+      switchScreen('screen-lobby');
+    }
+
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      const colors = {
+        info: 'bg-slate-950/95 border-[#009fe3] text-white',
+        success: 'bg-[#3aaa35] border-white text-white',
+        error: 'bg-[#e30613] border-white text-white'
+      };
+      toast.className = `px-4 py-2.5 rounded-2xl border-2 text-xs sm:text-sm font-extrabold shadow-2xl text-center transition-all duration-300 ${colors[type] || colors.info}`;
+      toast.textContent = msg;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(-10px)';
+        setTimeout(() => toast.remove(), 300);
+      }, 2600);
+    }
+
+    /* ============================================================================
+       12. INICIALIZAÇÃO + AUTO-JOIN POR LINK (?sala=ABCD)
+    ============================================================================ */
+    window.addEventListener('DOMContentLoaded', () => {
+      document.getElementById('btn-sound').textContent = SoundFX.muted ? '🔇' : '🔊';
+      const hasProfile = loadProfile();
+      if (!hasProfile) {
+        openProfileModal();
+      }
+
+      // Verifica se o usuário abriu um link de convite (?room=XXXX do motor
+      // ou ?sala=XXXX dos links antigos — os dois entram na mesma sala).
+      const params = new URLSearchParams(window.location.search);
+      const net0 = ensureNet();
+      const invitedRoom = (net0 ? net0.readRoomFromUrl() : '') || params.get('sala');
+      if (invitedRoom && invitedRoom.trim().length === 4) {
+        document.getElementById('join-room-code').value = invitedRoom.trim().toUpperCase();
+        if (hasProfile) {
+          joinP2PRoom(invitedRoom.trim().toUpperCase());
+        } else {
+          showToast(`Salve seu perfil para entrar na sala ${invitedRoom.toUpperCase()}!`, 'info');
+        }
+      }
+    });
+  </script>
+</body>
+</html>
